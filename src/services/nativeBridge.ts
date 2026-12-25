@@ -402,6 +402,8 @@ export interface ScrcpySessionInfo {
   session_id: string;
   serial: string;
   pid: number;
+  status: string;
+  reason: string | null;
   started_at: string;
 }
 

@@ -1,4 +1,4 @@
-use crate::commands::adb_ext::run_adb;
+use crate::commands::adb_ext::{run_adb_cancellable, CommandStatus};
 use crate::errors::PhantomError;
 use crate::errors::PhantomResult;
 use crate::events::emit_with_handle;
@@ -1044,7 +1044,11 @@ impl<'a> GraphRunner<'a> {
         };
 
         let result = if lower.contains("list packages") || lower.contains("package") {
-            run_adb(&serial, &["shell", "pm", "list", "packages"])
+            run_adb_cancellable(
+                &serial,
+                &["shell", "pm", "list", "packages"],
+                &self.cancelled,
+            )
         } else if lower.contains("screenshot") {
             // screencap returns binary PNG; the generic text runner cannot
             // represent it faithfully. Record the attempt without emitting
@@ -1058,11 +1062,15 @@ impl<'a> GraphRunner<'a> {
                 None,
             ));
         } else if lower.contains("logcat") {
-            run_adb(&serial, &["shell", "logcat", "-d", "-t", "50"])
+            run_adb_cancellable(
+                &serial,
+                &["shell", "logcat", "-d", "-t", "50"],
+                &self.cancelled,
+            )
         } else if let Some(key) = extract_prop_key(detail) {
-            run_adb(&serial, &["shell", "getprop", &key])
+            run_adb_cancellable(&serial, &["shell", "getprop", &key], &self.cancelled)
         } else if lower.contains("properties") {
-            run_adb(&serial, &["getprop", "ro.product.model"])
+            run_adb_cancellable(&serial, &["getprop", "ro.product.model"], &self.cancelled)
         } else {
             return Ok((
                 "completed".into(),
@@ -1075,19 +1083,43 @@ impl<'a> GraphRunner<'a> {
         };
 
         match result {
-            Ok(output) => {
-                let trimmed = output.trim();
-                let display = if trimmed.len() > 2000 {
-                    format!("{}\n... (output truncated to 2000 bytes)", &trimmed[..2000])
-                } else {
-                    trimmed.into()
-                };
-                Ok(("completed".into(), Some(display), None))
-            }
+            Ok(r) => match r.status {
+                CommandStatus::Cancelled => Ok((
+                    "cancelled".into(),
+                    None,
+                    Some("adb command cancelled by operator".into()),
+                )),
+                CommandStatus::TimedOut => Ok((
+                    "timed_out".into(),
+                    None,
+                    Some("adb command timed out".into()),
+                )),
+                CommandStatus::Completed => {
+                    let trimmed = r.stdout.trim();
+                    let display = if trimmed.len() > 2000 {
+                        format!("{}\n... (output truncated to 2000 bytes)", &trimmed[..2000])
+                    } else {
+                        trimmed.into()
+                    };
+                    Ok(("completed".into(), Some(display), None))
+                }
+                CommandStatus::Failed => Ok((
+                    "failed".into(),
+                    None,
+                    Some(format!(
+                        "adb command failed (exit {}): {}",
+                        r.exit_code.unwrap_or(-1),
+                        r.stderr.trim()
+                    )),
+                )),
+                CommandStatus::SpawnFailed => {
+                    Ok(("failed".into(), None, Some("adb spawn failed".into())))
+                }
+            },
             Err(e) => Ok((
                 "failed".into(),
                 None,
-                Some(format!("adb command failed: {}", e.message)),
+                Some(format!("adb error: {}", e.message)),
             )),
         }
     }

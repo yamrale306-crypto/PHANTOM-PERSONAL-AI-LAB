@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   Image as ImageIcon,
@@ -64,7 +64,13 @@ export function DeviceLabView() {
     sizeBytes: number;
     pngBase64: string;
   }>>([]);
-  const [scrcpySession, setScrcpySession] = useState<{ sessionId: string; serial: string; pid: number } | null>(null);
+  const [scrcpySession, setScrcpySession] = useState<{
+    sessionId: string;
+    serial: string;
+    pid: number;
+    status: string;
+    reason: string | null;
+  } | null>(null);
   const [deviceProps, setDeviceProps] = useState<Array<{ key: string; value: string }>>([]);
   const [installedPackages, setInstalledPackages] = useState<string[]>([]);
   const [controlResult, setControlResult] = useState<{ tool: string; success: boolean; output: any; error?: string } | null>(null);
@@ -141,8 +147,17 @@ export function DeviceLabView() {
           stay_awake: true,
           control: controlEnabled,
         });
-        setScrcpySession({ sessionId: session.session_id, serial: session.serial, pid: session.pid });
-        notify(`scrcpy mirroring started for ${selectedDevice.label} (session ${session.session_id}).`, 'success');
+        setScrcpySession({
+          sessionId: session.session_id,
+          serial: session.serial,
+          pid: session.pid,
+          status: controlEnabled ? 'controlling' : 'mirroring',
+          reason: null,
+        });
+        notify(
+          `scrcpy ${controlEnabled ? 'control' : 'mirroring'} started for ${selectedDevice.label} (session ${session.session_id}).`,
+          'success'
+        );
       } else {
         // Browser sandbox: honestly report disconnected
         await browserEngineeringAdapters.scrcpy.startStream(selectedDevice.endpoint, {
@@ -208,6 +223,37 @@ export function DeviceLabView() {
       const msg = err instanceof Error ? err.message : 'scrcpy stop failed.';
       setMirrorError(msg);
     }
+  }, [scrcpySession]);
+
+  // Reconcile the local scrcpy session with the native registry so a device
+  // disconnect or scrcpy exit is reflected in the UI without user action.
+  useEffect(() => {
+    if (!scrcpySession || !isTauriAvailable()) return;
+    const interval = setInterval(async () => {
+      try {
+        const sessions = await scrcpyListSessions();
+        const stillActive = sessions.some(
+          (s) => s.session_id === scrcpySession.sessionId
+        );
+        const ended = sessions.find(
+          (s) => s.session_id === scrcpySession.sessionId
+        );
+        if (!stillActive) {
+          setScrcpySession(null);
+          return;
+        }
+        if (ended && ['disconnected', 'failed', 'stopped'].includes(ended.status)) {
+          setScrcpySession((prev) =>
+            prev
+              ? { ...prev, status: ended.status, reason: ended.reason ?? null }
+              : null
+          );
+        }
+      } catch {
+        // Best-effort reconciliation; ignore transient errors.
+      }
+    }, 2000);
+    return () => clearInterval(interval);
   }, [scrcpySession]);
 
   const handleGetDeviceProperties = useCallback(async () => {
@@ -841,12 +887,30 @@ export function DeviceLabView() {
             />
             <div className="p-6 flex flex-col items-center justify-center">
               {scrcpySession ? (
-                <div className="w-full max-w-[260px] aspect-[9/19] rounded-2xl border border-[#2EB872] bg-[#0B0C12] flex flex-col items-center justify-center p-6 text-center">
-                  <Monitor className="h-8 w-8 text-[#2EB872] mb-3" aria-hidden="true" />
-                  <p className="text-xs font-medium text-[#2EB872]">Stream Active</p>
+                <div className="w-full max-w-[260px] aspect-[9/19] rounded-2xl border flex flex-col items-center justify-center p-6 text-center">
+                  <Monitor
+                    className={`h-8 w-8 mb-3 ${scrcpySession.status === 'disconnected' || scrcpySession.status === 'failed' ? 'text-[#D9534F]' : 'text-[#2EB872]'}`}
+                    aria-hidden="true"
+                  />
+                  <p className={`text-xs font-medium ${scrcpySession.status === 'disconnected' || scrcpySession.status === 'failed' ? 'text-[#D9534F]' : 'text-[#2EB872]'}`}>
+                    {scrcpySession.status === 'controlling'
+                      ? 'Control Active'
+                      : scrcpySession.status === 'mirroring'
+                        ? 'Mirroring Active'
+                        : scrcpySession.status === 'disconnected'
+                          ? 'Disconnected'
+                          : scrcpySession.status === 'failed'
+                            ? 'Failed'
+                            : scrcpySession.status}
+                  </p>
                   <p className="mt-1 text-[11px] text-[#7F879E] font-mono">
                     {scrcpySession.serial} · PID {scrcpySession.pid}
                   </p>
+                  {scrcpySession.reason && (
+                    <p className="mt-1 text-[10px] text-[#7F879E]">
+                      {scrcpySession.reason}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="w-full max-w-[260px] aspect-[9/19] rounded-2xl border border-[#2B3042] bg-[#0B0C12] flex flex-col items-center justify-center p-6 text-center">

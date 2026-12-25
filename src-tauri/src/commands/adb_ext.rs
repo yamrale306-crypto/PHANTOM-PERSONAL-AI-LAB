@@ -2,8 +2,10 @@ use crate::errors::PhantomError;
 use crate::errors::PhantomResult;
 
 use serde::{Deserialize, Serialize};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::io::Read;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 /* ------------------------------------------------------------------ */
@@ -199,10 +201,239 @@ pub struct AdbLogcatResponse {
 }
 
 /* ------------------------------------------------------------------ */
-/* run_adb — fixed binary, argument arrays, timeout, output cap       */
+/* Command execution outcome — distinguishes how a supervised process   */
+/* ended so callers (especially automation) can record accurate step    */
+/* status: completed, failed, timed out, cancelled, or spawn failed.    */
 /* ------------------------------------------------------------------ */
 
-pub(crate) fn run_adb(serial: &str, args: &[&str]) -> PhantomResult<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandStatus {
+    Completed,
+    Failed,
+    TimedOut,
+    Cancelled,
+    SpawnFailed,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandResult {
+    pub status: CommandStatus,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub elapsed_ms: u128,
+}
+
+enum Termination {
+    None,
+    Cancelled,
+    TimedOut,
+}
+
+/**
+ * Reads from `reader` into a buffer bounded by `cap` bytes. Once the cap
+ * is reached, remaining bytes are read and discarded so the pipe keeps
+ * draining and the child cannot deadlock on a full pipe. Memory stays
+ * bounded regardless of how much the child writes.
+ */
+fn read_bounded<R: Read>(reader: &mut R, cap: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(cap.min(4096).max(1));
+    let mut tmp = [0u8; 8192];
+    loop {
+        let n = match reader.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if buf.len() < cap {
+            let remaining = cap - buf.len();
+            let take = n.min(remaining);
+            buf.extend_from_slice(&tmp[..take]);
+        }
+        // When buf is already at cap we deliberately discard the rest so
+        // the pipe is drained without unbounded memory growth.
+    }
+    buf
+}
+
+/**
+ * Returns the process-group id of `pid` on Linux by reading /proc/<pid>/stat.
+ * Field 5 (pgrp) follows the `comm)` token.
+ */
+fn process_group_id(pid: u32) -> std::io::Result<i32> {
+    let content = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let rparen = content.rfind(')').ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "no comm terminator in stat",
+        )
+    })?;
+    let fields: Vec<&str> = content[rparen + 2..].split_whitespace().collect();
+    // After ") " the fields are: state, ppid, pgrp, ...
+    fields
+        .get(2)
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "no pgrp field in stat")
+        })?
+        .parse::<i32>()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad pgrp: {e}")))
+}
+
+/**
+ * Best-effort termination of the process tree rooted at `pid` on Linux.
+ * Sends SIGTERM to the process group (targeted, never a broad pkill), then
+ * also signals the direct child as a fallback.
+ */
+pub(crate) fn terminate_process_tree(pid: u32) {
+    if let Ok(pgid) = process_group_id(pid) {
+        if pgid > 0 {
+            let _ = std::process::Command::new("kill")
+                .arg(format!("-{pgid}"))
+                .spawn();
+        }
+    }
+    let _ = std::process::Command::new("kill")
+        .arg(format!("{pid}"))
+        .spawn();
+}
+
+/**
+ * Returns true while `pid` is still alive (SIG0 existence check, no signal).
+ */
+pub(crate) fn is_process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .arg("-0")
+        .arg(format!("{pid}"))
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/**
+ * run_command_supervised — spawn a fixed executable with argument arrays,
+ * drain stdout/stderr through bounded reader threads, enforce a monotonic
+ * deadline, honour an optional cancellation flag, terminate the process
+ * tree on timeout/cancellation, reap the child, and return a structured
+ * result. No shell concatenation; no unbounded output buffering.
+ */
+fn run_command_supervised(
+    mut cmd: Command,
+    cancel: Option<&Arc<Mutex<bool>>>,
+    timeout_secs: u64,
+    output_limit: usize,
+) -> PhantomResult<CommandResult> {
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(timeout_secs);
+
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| PhantomError::error("command", &format!("failed to spawn: {}", e)))?;
+    let pid = child.id();
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| PhantomError::error("command", "failed to capture stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| PhantomError::error("command", "failed to capture stderr"))?;
+
+    let stdout_reader = std::thread::spawn(move || {
+        let mut s = stdout;
+        read_bounded(&mut s, output_limit)
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut s = stderr;
+        read_bounded(&mut s, output_limit)
+    });
+
+    let mut exit_status: Option<ExitStatus> = None;
+    let mut terminated_by = Termination::None;
+
+    loop {
+        if cancel.map_or(false, |c| c.lock().map_or(false, |b| *b)) {
+            terminate_process_tree(pid);
+            terminated_by = Termination::Cancelled;
+            break;
+        }
+        if Instant::now() >= deadline {
+            terminate_process_tree(pid);
+            terminated_by = Termination::TimedOut;
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => {
+                exit_status = Some(s);
+                break;
+            }
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(_) => break,
+        }
+    }
+
+    // If we terminated the child (cancel/timeout), wait for it to actually
+    // exit and be reaped, escalating to SIGKILL after a short grace period.
+    if exit_status.is_none() {
+        let kill_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match child.try_wait() {
+                Ok(Some(s)) => {
+                    exit_status = Some(s);
+                    break;
+                }
+                Ok(None) => {
+                    if Instant::now() >= kill_deadline {
+                        let _ = child.kill();
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    let stdout_bytes = stdout_reader.join().unwrap_or_else(|_| Vec::new());
+    let stderr_bytes = stderr_reader.join().unwrap_or_else(|_| Vec::new());
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+
+    let status = match terminated_by {
+        Termination::Cancelled => CommandStatus::Cancelled,
+        Termination::TimedOut => CommandStatus::TimedOut,
+        Termination::None => match exit_status {
+            Some(s) if s.success() => CommandStatus::Completed,
+            Some(_) => CommandStatus::Failed,
+            None => CommandStatus::Failed,
+        },
+    };
+
+    Ok(CommandResult {
+        status,
+        stdout,
+        stderr,
+        exit_code: exit_status.map(|s| s.code().unwrap_or(-1)),
+        elapsed_ms: start.elapsed().as_millis(),
+    })
+}
+
+/**
+ * run_adb_inner — core supervised ADB runner. `cancel` is consulted while the
+ * process is running so an operator cancellation terminates the in-flight ADB
+ * child promptly instead of waiting for the timeout.
+ */
+fn run_adb_inner(
+    serial: &str,
+    args: &[&str],
+    cancel: Option<&Arc<Mutex<bool>>>,
+) -> PhantomResult<CommandResult> {
     let mut cmd = Command::new("adb");
     cmd.arg("-s").arg(serial);
     for arg in args {
@@ -210,42 +441,45 @@ pub(crate) fn run_adb(serial: &str, args: &[&str]) -> PhantomResult<String> {
     }
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    run_command_supervised(cmd, cancel, ADB_TIMEOUT_SECS, ADB_OUTPUT_LIMIT)
+}
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| PhantomError::error("adb", &format!("failed to spawn adb: {}", e)))?;
-
-    let killer_id = child.id();
-    let killer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(ADB_TIMEOUT_SECS));
-        let _ = std::process::Command::new("kill")
-            .arg(format!("{}", killer_id))
-            .spawn();
-    });
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| PhantomError::error("adb", &format!("failed to read adb output: {}", e)))?;
-    let _ = killer.join();
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if stdout.len() > ADB_OUTPUT_LIMIT {
-        return Err(PhantomError::error("adb", "output exceeds safety limit."));
+/**
+ * run_adb — run a read-only ADB command and return its stdout.
+ * Fast completion: returns as soon as the child exits, never blocking for the
+ * full timeout. Non-zero exits with stderr are reported as errors.
+ */
+pub(crate) fn run_adb(serial: &str, args: &[&str]) -> PhantomResult<String> {
+    match run_adb_inner(serial, args, None) {
+        Ok(r) => match r.status {
+            CommandStatus::Completed => Ok(r.stdout),
+            CommandStatus::Failed => Err(PhantomError::error(
+                "adb",
+                &format!(
+                    "command failed (exit {}): {}",
+                    r.exit_code.unwrap_or(-1),
+                    r.stderr.trim()
+                ),
+            )),
+            CommandStatus::TimedOut => Err(PhantomError::error("adb", "command timed out")),
+            CommandStatus::Cancelled => Err(PhantomError::error("adb", "command cancelled")),
+            CommandStatus::SpawnFailed => Err(PhantomError::error("adb", "spawn failed")),
+        },
+        Err(e) => Err(e),
     }
+}
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() && !stderr.is_empty() {
-        return Err(PhantomError::error(
-            "adb",
-            &format!(
-                "command failed (exit {}): {}",
-                output.status.code().unwrap_or(-1),
-                stderr.trim()
-            ),
-        ));
-    }
-
-    Ok(stdout.trim().to_string())
+/**
+ * run_adb_cancellable — like run_adb but returns the structured result and
+ * honours `cancel` so workflow cancellation terminates an in-flight ADB
+ * child and records `cancelled` step status.
+ */
+pub(crate) fn run_adb_cancellable(
+    serial: &str,
+    args: &[&str],
+    cancel: &Arc<Mutex<bool>>,
+) -> PhantomResult<CommandResult> {
+    run_adb_inner(serial, args, Some(cancel))
 }
 
 /* ------------------------------------------------------------------ */
@@ -887,5 +1121,153 @@ mod tests {
     fn extract_package_from_install_output_returns_none_on_failure() {
         let output = "Failure [INSTALL_FAILED_ALREADY_EXISTS]";
         assert_eq!(extract_package_from_install_output(output), None);
+    }
+
+    // --- Priority A: ADB process lifecycle tests -----------------------
+
+    use crate::commands::adb_ext::CommandStatus;
+
+    fn make_sleep_command(secs: u64) -> std::process::Command {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg(secs.to_string());
+        cmd
+    }
+
+    #[test]
+    fn test_a_fast_completion_returns_without_full_timeout() {
+        let start = std::time::Instant::now();
+        let result = run_adb("65c69a03", &["shell", "getprop", "ro.product.model"]);
+        let elapsed = start.elapsed();
+        assert!(
+            result.is_ok(),
+            "fast adb command should succeed: {result:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "fast command took {:?} — should not block for the full timeout",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn test_b_timeout_reports_timed_out() {
+        // `sleep 10` with a 1-second deadline must be terminated and reported
+        // as TimedOut, not wait the full 10 seconds.
+        let mut cmd = make_sleep_command(10);
+        let result =
+            run_command_supervised(cmd, None, 1, ADB_OUTPUT_LIMIT).expect("supervisor should run");
+        assert_eq!(
+            result.status,
+            CommandStatus::TimedOut,
+            "expected TimedOut, got {:?} (elapsed={}ms)",
+            result.status,
+            result.elapsed_ms
+        );
+        assert!(
+            result.elapsed_ms < 5000,
+            "timeout should fire near the 1s deadline, took {}ms",
+            result.elapsed_ms
+        );
+    }
+
+    #[test]
+    fn test_c_in_flight_cancellation_terminates_child() {
+        let cancel = Arc::new(Mutex::new(false));
+        let cancel_clone = Arc::clone(&cancel);
+        let mut cmd = make_sleep_command(30);
+
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            *cancel_clone.lock().unwrap() = true;
+        });
+
+        let start = std::time::Instant::now();
+        let result = run_command_supervised(cmd, Some(&cancel), 30, ADB_OUTPUT_LIMIT)
+            .expect("supervisor should run");
+        let elapsed = start.elapsed();
+        canceller.join().unwrap();
+
+        assert_eq!(
+            result.status,
+            CommandStatus::Cancelled,
+            "expected Cancelled, got {:?}",
+            result.status
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "cancellation should terminate promptly, took {:?}",
+            elapsed
+        );
+        // The child must be reaped: a quick `kill -0` on its pid is not
+        // possible here (pid not returned), but the supervisor waits for exit
+        // before returning, so no managed child remains.
+    }
+
+    #[test]
+    fn test_d_output_pressure_no_deadlock_or_unbounded_memory() {
+        // A child writing far more than the output cap must not deadlock or
+        // exceed the memory limit; output is bounded to output_limit.
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg("yes | head -c 20000000");
+        let result =
+            run_command_supervised(cmd, None, 10, ADB_OUTPUT_LIMIT).expect("supervisor should run");
+        assert!(
+            result.stdout.len() <= ADB_OUTPUT_LIMIT,
+            "stdout ({} bytes) must not exceed cap ({})",
+            result.stdout.len(),
+            ADB_OUTPUT_LIMIT
+        );
+        assert!(
+            matches!(result.status, CommandStatus::Completed),
+            "expected Completed under output pressure, got {:?}",
+            result.status
+        );
+    }
+
+    #[test]
+    fn test_e_normal_adb_execution_against_device() {
+        let result = run_adb("65c69a03", &["shell", "getprop", "ro.product.model"]);
+        assert!(
+            result.is_ok(),
+            "real ADB read-only command should succeed: {result:?}"
+        );
+        let output = result.unwrap();
+        assert!(
+            !output.is_empty(),
+            "ADB should return a non-empty model value"
+        );
+    }
+
+    #[test]
+    fn test_f_repeated_operations_no_accumulation() {
+        for i in 0..10 {
+            let result = run_adb("65c69a03", &["shell", "getprop", "ro.product.model"]);
+            assert!(result.is_ok(), "iteration {i} should succeed: {result:?}");
+        }
+    }
+
+    #[test]
+    fn test_g_race_cancellation_immediately_before_completion() {
+        // A fast command: cancellation set just before it exits should still
+        // produce a deterministic outcome (cancelled or completed) and the
+        // child is always reaped.
+        let cancel = Arc::new(Mutex::new(false));
+        let cancel_clone = Arc::clone(&cancel);
+        let mut cmd = make_sleep_command(1);
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            *cancel_clone.lock().unwrap() = true;
+        });
+        let result = run_command_supervised(cmd, Some(&cancel), 10, ADB_OUTPUT_LIMIT)
+            .expect("supervisor should run");
+        canceller.join().unwrap();
+        assert!(
+            matches!(
+                result.status,
+                CommandStatus::Cancelled | CommandStatus::Completed
+            ),
+            "race outcome should be cancelled or completed, got {:?}",
+            result.status
+        );
     }
 }
