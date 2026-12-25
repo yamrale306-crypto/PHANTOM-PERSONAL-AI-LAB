@@ -224,7 +224,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<WorkspaceState>(() => loadPersistedState());
   const [activeNav, setActiveNav] = useState<NavId>('home');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
-    () => loadPersistedState().projects[0]?.id ?? null,
+    () => state.projects[0]?.id ?? null,
   );
   const [cloudStatus, setCloudStatus] = useState<CloudAiStatusResponse | null>(null);
   const [cloudStatusLoading, setCloudStatusLoading] = useState<boolean>(true);

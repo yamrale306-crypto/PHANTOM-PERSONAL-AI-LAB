@@ -8,6 +8,20 @@
 
 export type BridgeConnectionState = 'connected' | 'disconnected' | 'not-configured' | 'error';
 
+export type ExecutionMode = 'demo-simulated' | 'cloud-assisted' | 'native-autonomous';
+
+/**
+ * Explicit permission & target scope context attached to privileged native operations
+ * when migrating to Fedora-native Tauri 2 execution.
+ */
+export interface OperationScopeContext {
+  projectId: string;
+  targetIdentifier: string;
+  authorizedScopeRuleId?: string;
+  approvalId?: string;
+  requestedByAgentId?: string;
+}
+
 export interface BridgeHealth {
   id: string;
   name: string;
@@ -26,44 +40,94 @@ export interface AdbDeviceDescriptor {
 
 export interface AdbBridge {
   listDevices(): Promise<AdbDeviceDescriptor[]>;
-  getLogcatSnapshot(serial: string, lines: number): Promise<string[]>;
-  executeShell(serial: string, command: string): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  getLogcatSnapshot(serial: string, lines: number, scopeContext?: OperationScopeContext): Promise<string[]>;
+  executeShell(
+    serial: string,
+    command: string,
+    scopeContext?: OperationScopeContext,
+  ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
 }
 
 export interface ScrcpyBridge {
-  startStream(serial: string, options: { maxSize: number; maxFps: number; bitRateMbps: number }): Promise<{ sessionId: string }>;
+  startStream(
+    serial: string,
+    options: { maxSize: number; maxFps: number; bitRateMbps: number },
+    scopeContext?: OperationScopeContext,
+  ): Promise<{ sessionId: string }>;
   stopStream(sessionId: string): Promise<void>;
 }
 
 export interface AppiumBridge {
   getServerStatus(): Promise<BridgeHealth>;
-  runSuite(suitePath: string, deviceSerial: string): Promise<{ runId: string }>;
+  runSuite(
+    suitePath: string,
+    deviceSerial: string,
+    scopeContext?: OperationScopeContext,
+  ): Promise<{ runId: string }>;
 }
 
 export interface JadxBridge {
-  decompileApk(apkPath: string, outputDir: string): Promise<{ classesCount: number; outputDir: string }>;
+  decompileApk(
+    apkPath: string,
+    outputDir: string,
+    scopeContext?: OperationScopeContext,
+  ): Promise<{ classesCount: number; outputDir: string }>;
   readSourceFile(outputDir: string, classPath: string): Promise<string>;
 }
 
 export interface ApktoolBridge {
-  decodeResources(apkPath: string, outputDir: string): Promise<{ manifestPath: string }>;
+  decodeResources(
+    apkPath: string,
+    outputDir: string,
+    scopeContext?: OperationScopeContext,
+  ): Promise<{ manifestPath: string }>;
   extractMetadata(apkPath: string): Promise<{ packageName: string; versionName: string; minSdk: number; targetSdk: number }>;
 }
 
 export interface MobSfBridge {
-  submitStaticScan(apkPath: string): Promise<{ scanHash: string }>;
+  submitStaticScan(
+    apkPath: string,
+    scopeContext?: OperationScopeContext,
+  ): Promise<{ scanHash: string }>;
   fetchReport(scanHash: string): Promise<{ findingsCount: number; summary: string }>;
 }
 
 export interface FridaBridge {
-  listProcesses(serial: string): Promise<Array<{ pid: number; name: string }>>;
-  attachScript(serial: string, pid: number, scriptSource: string): Promise<{ sessionId: string }>;
+  listProcesses(serial: string, scopeContext?: OperationScopeContext): Promise<Array<{ pid: number; name: string }>>;
+  attachScript(
+    serial: string,
+    pid: number,
+    scriptSource: string,
+    scopeContext?: OperationScopeContext,
+  ): Promise<{ sessionId: string }>;
   detach(sessionId: string): Promise<void>;
 }
 
 export interface McpRegistry {
   discoverServers(): Promise<Array<{ id: string; endpoint: string; transport: 'stdio' | 'sse'; state: BridgeConnectionState }>>;
-  invokeTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<unknown>;
+  invokeTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    scopeContext?: OperationScopeContext,
+  ): Promise<unknown>;
+}
+
+export interface CloudProviderSummary {
+  id: 'google-gemini' | 'openai-compatible' | 'anthropic-compatible';
+  label: string;
+  configured: boolean;
+  liveImplemented: boolean;
+}
+
+export interface CloudModelAvailability {
+  id: string;
+  providerId: string;
+  providerLabel: string;
+  displayName: string;
+  capabilities: string[];
+  adapterStatus: 'live' | 'not-configured' | 'planned';
+  configured: boolean;
 }
 
 export interface CloudAiStatusResponse {
@@ -72,6 +136,17 @@ export interface CloudAiStatusResponse {
   defaultModel: string;
   runtimeMode: string;
   hostBridge: string;
+  hostBinding?: 'loopback-only' | 'configured-host';
+  authMode?: 'token-required' | 'loopback-local' | 'hosted-preview-open' | 'blocked-unconfigured';
+  authRequired?: boolean;
+  supportedProviders?: CloudProviderSummary[];
+  availableModels?: CloudModelAvailability[];
+  memoryIsolation?: {
+    scopes: string[];
+    engine: string;
+    backendEnforced: boolean;
+    targetEngine: string;
+  };
   nativeBridges: Record<string, BridgeConnectionState>;
   checkedAt: string;
 }
@@ -80,6 +155,8 @@ export interface AssistantRequestPayload {
   message: string;
   model: string;
   agentName?: string;
+  agentId?: string;
+  projectId?: string;
   projectContext?: string;
   systemInstruction?: string;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -88,6 +165,7 @@ export interface AssistantRequestPayload {
 export interface AssistantResponsePayload {
   reply: string;
   model: string;
+  providerId?: string;
   latencyMs: number;
   timestamp: string;
 }
@@ -105,6 +183,14 @@ export interface SpecialistSuggestion {
   matchedKeywords: string[];
 }
 
+export interface ExecutionEvidenceArtifact {
+  kind: 'command-output' | 'hash-digest' | 'policy-check' | 'provider-response' | 'manual-note';
+  label: string;
+  sha256?: string;
+  recordedAt: string;
+  origin: 'simulated-demo' | 'cloud-api' | 'native-host';
+}
+
 export interface DelegationDispatchRequest {
   delegationId: string;
   title: string;
@@ -113,9 +199,12 @@ export interface DelegationDispatchRequest {
   targetAgentName: string;
   model: string;
   projectName: string;
+  projectId?: string;
   permissionScope: string;
   skills: string[];
   mcpTools: string[];
+  requestedMode?: ExecutionMode;
+  signal?: AbortSignal;
 }
 
 export interface DelegationDispatchResult {
@@ -125,6 +214,8 @@ export interface DelegationDispatchResult {
   duration: string;
   summary: string;
   traceSteps: string[];
+  evidence?: ExecutionEvidenceArtifact[];
+  recoverable?: boolean;
   dispatchedAt: string;
 }
 
@@ -145,6 +236,12 @@ export interface AgentOrchestratorAdapter {
   ): SpecialistSuggestion | null;
   dispatchDelegation(request: DelegationDispatchRequest): Promise<DelegationDispatchResult>;
   cancelDelegation(delegationId: string): Promise<{ cancelled: boolean; note: string }>;
+}
+
+export type IsolatedMemoryScope = 'global' | 'project' | 'agent' | 'application' | 'session';
+
+export interface ActivityEventStreamContract {
+  connect(projectId: string, onEvent: (event: unknown) => void): () => void;
 }
 
 export interface PhantomRuntime {

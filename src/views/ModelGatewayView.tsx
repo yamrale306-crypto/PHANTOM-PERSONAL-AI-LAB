@@ -59,7 +59,10 @@ export function ModelGatewayView() {
           <div className="bg-[#12141C] px-5 py-4">
             <p className="text-[11px] text-[#7F879E]">Active endpoint</p>
             <p className="mt-1.5 text-sm font-mono text-[#E8EAF2]">POST /api/assistant</p>
-            <p className="mt-1 text-xs text-[#7F879E]">Stateless Interactions API (store: false)</p>
+            <p className="mt-1 text-xs text-[#7F879E]">
+              {cloudStatus?.hostBinding === 'loopback-only' ? 'Loopback-only binding' : 'Configured host'}
+              {cloudStatus?.authMode ? ` · ${cloudStatus.authMode}` : ''}
+            </p>
           </div>
           <div className="bg-[#12141C] px-5 py-4">
             <p className="text-[11px] text-[#7F879E]">Inference policy</p>

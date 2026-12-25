@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AlertCircle, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { useWorkspace } from '../state/WorkspaceContext';
-import { browserPhantomRuntime } from '../services/runtime';
+import { browserPhantomRuntime, hasRuntimeApiToken, setRuntimeApiToken } from '../services/runtime';
 import {
   PageHeader,
   Panel,
@@ -40,6 +40,8 @@ export function AssistantView() {
   const [selectedProjectId, setSelectedProjectId] = useState(state.projects[0]?.id ?? 'none');
   const [prompt, setPrompt] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [sessionToken, setSessionToken] = useState('');
+  const [tokenSaved, setTokenSaved] = useState(() => hasRuntimeApiToken());
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const selectedAgent = state.agents.find((a) => a.id === selectedAgentId);
@@ -80,6 +82,8 @@ export function AssistantView() {
         message: trimmed,
         model: selectedModel,
         agentName: selectedAgent?.name ?? 'Phantom Orchestrator',
+        agentId: selectedAgent?.id,
+        projectId: selectedProject?.id,
         projectContext: selectedProject
           ? `${selectedProject.name} (${selectedProject.category} · ${selectedProject.targetPlatform}): ${selectedProject.description}`
           : undefined,
@@ -239,6 +243,38 @@ export function AssistantView() {
             return an honest configuration error instead of a simulated AI reply.
           </p>
         </div>
+      )}
+
+      {/* Optional in-memory access token field shown only when server auth is enabled */}
+      {!cloudStatusLoading && cloudStatus?.authRequired && (
+        <Panel className="px-4 py-3 shrink-0">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-[#A4ABBF]">
+              Server access token required ({cloudStatus.authMode}). Stored in memory only for this tab.
+            </p>
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                value={sessionToken}
+                onChange={(e) => {
+                  setSessionToken(e.target.value);
+                  setTokenSaved(false);
+                }}
+                placeholder="Enter PHANTOM_API_TOKEN"
+                aria-label="Server API access token"
+                className="rounded-md border border-[#2B3042] bg-[#0A0B0F] px-3 py-1.5 text-xs text-[#E8EAF2] placeholder:text-[#666E85] focus:border-[#7C6EF2] focus:outline-none"
+              />
+              <SecondaryButton
+                onClick={() => {
+                  setRuntimeApiToken(sessionToken);
+                  setTokenSaved(Boolean(sessionToken.trim()));
+                }}
+              >
+                {tokenSaved ? 'Applied' : 'Apply token'}
+              </SecondaryButton>
+            </div>
+          </div>
+        </Panel>
       )}
 
       {/* Conversation thread */}
