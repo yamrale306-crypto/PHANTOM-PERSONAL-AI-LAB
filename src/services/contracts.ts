@@ -600,3 +600,89 @@ export interface ApkAnalysisGateway {
   compareApks(request: ApkCompareRequest): Promise<ApkCompareResponse>;
   listJobs(artifactId?: string): Promise<ApkJobRecord[]>;
 }
+
+/* ------------------------------------------------------------------ */
+/* Automation engine contracts                                        */
+/* ------------------------------------------------------------------ */
+
+export interface AutomationExecuteRequest {
+  workflow_id: string;
+  device_serial?: string;
+  project_id: string;
+  variables?: Record<string, string>;
+}
+
+export interface AutomationExecuteResponse {
+  execution_id: string;
+  status: string;
+  started_at: string;
+}
+
+export interface AutomationCancelRequest {
+  execution_id: string;
+}
+
+export interface AutomationCancelResponse {
+  execution_id: string;
+  cancelled: boolean;
+}
+
+export interface AutomationListExecutionsRequest {
+  project_id?: string;
+  workflow_id?: string;
+}
+
+export interface AutomationListExecutionsResponse {
+  executions: AutomationExecutionSummary[];
+}
+
+export interface AutomationExecutionSummary {
+  execution_id: string;
+  workflow_id: string;
+  device_serial: string | null;
+  project_id: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface AutomationGetExecutionRequest {
+  execution_id: string;
+}
+
+export interface AutomationGetExecutionResponse {
+  execution: AutomationExecutionDetail;
+  steps: AutomationStepDetail[];
+}
+
+export interface AutomationExecutionDetail {
+  execution_id: string;
+  workflow_id: string;
+  device_serial: string | null;
+  project_id: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  error: string | null;
+}
+
+export interface AutomationStepDetail {
+  step_id: string;
+  step_index: number;
+  node_id: string;
+  node_label: string;
+  node_kind: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  tool_name: string | null;
+  tool_output: string | null;
+  tool_error: string | null;
+}
+
+export interface AutomationGateway {
+  executeWorkflow(request: AutomationExecuteRequest): Promise<AutomationExecuteResponse>;
+  cancelExecution(request: AutomationCancelRequest): Promise<AutomationCancelResponse>;
+  listExecutions(request?: AutomationListExecutionsRequest): Promise<AutomationListExecutionsResponse>;
+  getExecution(request: AutomationGetExecutionRequest): Promise<AutomationGetExecutionResponse>;
+}

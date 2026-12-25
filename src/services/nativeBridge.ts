@@ -36,6 +36,14 @@ import type {
   ApkCompareRequest,
   ApkCompareResponse,
   ApkJobRecord,
+  AutomationCancelRequest,
+  AutomationCancelResponse,
+  AutomationExecuteRequest,
+  AutomationExecuteResponse,
+  AutomationGetExecutionRequest,
+  AutomationGetExecutionResponse,
+  AutomationListExecutionsRequest,
+  AutomationListExecutionsResponse,
   OperationScopeContext,
 } from './contracts';
 
@@ -720,6 +728,58 @@ export async function apkListJobs(
   return invoke<ApkJobRecord[]>(
     'apk_list_jobs',
     { artifact_id: artifactId } as unknown as Record<string, unknown>,
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Automation engine command wrappers                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * automation_execute — start a workflow execution.
+ */
+export async function automationExecute(
+  req: AutomationExecuteRequest,
+): Promise<AutomationExecuteResponse> {
+  return invoke<AutomationExecuteResponse>(
+    'automation_execute',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * automation_cancel — cancel a running execution.
+ */
+export async function automationCancel(
+  req: AutomationCancelRequest,
+): Promise<AutomationCancelResponse> {
+  return invoke<AutomationCancelResponse>(
+    'automation_cancel',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * automation_list_executions — list executions with optional filtering.
+ */
+export async function automationListExecutions(
+  req?: AutomationListExecutionsRequest,
+): Promise<AutomationListExecutionsResponse> {
+  return invoke<AutomationListExecutionsResponse>(
+    'automation_list_executions',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * automation_get_execution — get execution details with steps.
+ */
+export async function automationGetExecution(
+  req: AutomationGetExecutionRequest,
+): Promise<AutomationGetExecutionResponse> {
+  return invoke<AutomationGetExecutionResponse>(
+    'automation_get_execution',
+    req as unknown as Record<string, unknown>,
   );
 }
 
