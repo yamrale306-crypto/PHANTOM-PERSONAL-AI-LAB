@@ -1,14 +1,13 @@
-use crate::database::db_conn;
+use crate::database::DbState;
 use crate::errors::PhantomError;
 use crate::errors::PhantomResult;
 use crate::events::emit_with_handle;
-use crate::models::{
-    AppVersion, BackupListEntry, BackupManifest,
-};
+use crate::models::{AppVersion, BackupListEntry, BackupManifest};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use tauri::AppHandle;
+use tauri::Manager;
 use tauri::State;
 
 const BACKUP_DIR_NAME: &str = "backups";
@@ -18,10 +17,12 @@ const SCHEMA_VERSION: u32 = 1;
  * Resolve the backups directory inside the app data dir, creating it if needed.
  */
 fn backups_dir(app: &AppHandle) -> PhantomResult<std::path::PathBuf> {
-    let data_dir = app
-        .path_resolver()
-        .app_data_dir()
-        .ok_or_else(|| PhantomError::database("could not resolve application data directory"))?;
+    let data_dir = app.path().app_data_dir().map_err(|e| {
+        PhantomError::database(&format!(
+            "could not resolve application data directory: {}",
+            e
+        ))
+    })?;
     let dir = data_dir.join(BACKUP_DIR_NAME);
     fs::create_dir_all(&dir).map_err(|e| {
         PhantomError::database(&format!("could not create backups directory: {}", e))
@@ -68,19 +69,19 @@ pub async fn create_backup(
     let backup_path = dir.join(&backup_file_name);
 
     // Open the destination (empty) database
-    let dest = rusqlite::Connection::open(&backup_path).map_err(|e| {
-        PhantomError::database(&format!("could not create backup database: {}", e))
-    })?;
+    let mut dest = rusqlite::Connection::open(&backup_path)
+        .map_err(|e| PhantomError::database(&format!("could not create backup database: {}", e)))?;
 
     // Use SQLite's online backup API to copy from the live source to the
     // destination. This correctly captures WAL state and guarantees a
     // transactionally-consistent snapshot without copying a live WAL file.
     {
-        let source = db_conn(&conn)?;
-        let mut backup = rusqlite::backup::Backup::new(&*source, &dest)
+        let source = conn.conn();
+        let mut backup = rusqlite::backup::Backup::new(&*source, &mut dest)
             .map_err(|e| PhantomError::database(&format!("backup init failed: {}", e)))?;
+        // Copy all pages in one step
         backup
-            .run_to_completion()
+            .step(i32::MAX)
             .map_err(|e| PhantomError::database(&format!("backup run failed: {}", e)))?;
     }
 
@@ -102,7 +103,7 @@ pub async fn create_backup(
 
     // Record the manifest in the live database
     {
-        let c = db_conn(&conn)?;
+        let c = conn.conn();
         c.execute(
             "INSERT INTO backups (backup_id, created_at, schema_version, database_file_name, sha256, app_version, verified)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -158,7 +159,7 @@ pub async fn list_backups(
     app: AppHandle,
     conn: State<'_, crate::database::DbState>,
 ) -> PhantomResult<Vec<BackupListEntry>> {
-    let c = db_conn(&conn)?;
+    let c = conn.conn();
     let mut stmt = c.prepare(
         "SELECT backup_id, created_at, schema_version, database_file_name, sha256, app_version, verified
          FROM backups ORDER BY created_at DESC",
@@ -177,8 +178,15 @@ pub async fn list_backups(
 
     let mut entries = Vec::new();
     for row in rows {
-        let (backup_id, created_at, schema_version, database_file_name, sha256, app_version, verified) =
-            row?;
+        let (
+            backup_id,
+            created_at,
+            schema_version,
+            database_file_name,
+            sha256,
+            app_version,
+            verified,
+        ) = row?;
         // File size from disk if the backup file still exists
         let size_bytes = backups_dir(&app)
             .ok()
@@ -214,12 +222,17 @@ pub async fn verify_backup(
         return Err(PhantomError::invalid_input("backup_id"));
     }
 
-    let c = db_conn(&conn)?;
-    let row: Option<(String, String, i32)> = c.query_row(
+    let c = conn.conn();
+    let row: Result<(String, String, i32), _> = c.query_row(
         "SELECT database_file_name, sha256, verified FROM backups WHERE backup_id=?1",
         rusqlite::params![backup_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    ).optional()?;
+    );
+    let row = match row {
+        Ok(r) => Some(r),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(PhantomError::from(e)),
+    };
 
     let (file_name, expected_sha, recorded_verified) = match row {
         Some(r) => r,
@@ -262,7 +275,12 @@ pub async fn verify_backup(
             event: "phantom://database/backup-verified".into(),
             timestamp: chrono::Utc::now().to_rfc3339(),
             correlation_id: Some(backup_id.clone()),
-            status: if overall { "verified" } else { "failed-verification" }.into(),
+            status: if overall {
+                "verified"
+            } else {
+                "failed-verification"
+            }
+            .into(),
             payload: serde_json::json!({
                 "backup_id": backup_id,
                 "checksum_matches": checksum_matches,

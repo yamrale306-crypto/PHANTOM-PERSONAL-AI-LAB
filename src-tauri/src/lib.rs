@@ -1,6 +1,13 @@
+mod commands;
+mod database;
+mod errors;
+mod events;
+mod models;
+mod security;
+
 use crate::commands::{
     adb::get_adb_discovery,
-    backup::{create_backup, get_app_version as backup_get_app_version, list_backups, verify_backup},
+    backup::{create_backup, list_backups, verify_backup},
     host::{
         get_application_version, get_host_capabilities, get_host_status, get_native_runtime_info,
         get_tool_health,
@@ -13,6 +20,7 @@ use crate::commands::{
 use crate::database::connection::open_database;
 use crate::database::DbState;
 use std::sync::Mutex;
+use tauri::Emitter;
 use tauri::Manager;
 
 /**
@@ -45,7 +53,6 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             create_backup,
             list_backups,
             verify_backup,
-            backup_get_app_version,
         ])
         .setup(|app| {
             // Open the database and manage it as Tauri state

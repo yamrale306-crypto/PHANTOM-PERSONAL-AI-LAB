@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 // Host status / capability models
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum HealthState {
     Connected,
     Available,
@@ -76,7 +76,7 @@ pub struct AppVersion {
 // ADB device discovery models
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum AdbDeviceState {
     Device,
     Unauthorized,
@@ -170,6 +170,8 @@ pub struct CallerContext {
     pub application_id: Option<String>,
     pub session_id: Option<String>,
     pub allowed_project_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub allow_global_write: bool,
 }
 
 // ---------------------------------------------------------------------------

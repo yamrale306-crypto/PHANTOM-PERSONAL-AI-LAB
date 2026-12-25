@@ -1,8 +1,6 @@
 use crate::errors::PhantomError;
 use crate::errors::PhantomResult;
-use crate::models::{
-    AdbDeviceRecord, AdbDeviceState, AdbDiscoveryResult, RuntimeEvent,
-};
+use crate::models::{AdbDeviceRecord, AdbDeviceState, AdbDiscoveryResult, RuntimeEvent};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tauri::AppHandle;
@@ -112,33 +110,28 @@ fn run_adb(subcommand: &str, args: &[&str]) -> PhantomResult<String> {
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| {
-        PhantomError::error("adb", &format!("failed to spawn adb: {}", e))
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| PhantomError::error("adb", &format!("failed to spawn adb: {}", e)))?;
 
-    let output = match child.wait_with_timeout(Duration::from_secs(ADB_TIMEOUT_SECS)) {
-        Ok(Some(_status)) => child.wait_with_output().map_err(|e| {
-            PhantomError::error("adb", &format!("failed to read adb output: {}", e))
-        })?,
-        Ok(None) => {
-            // Timeout — kill the process
-            let _ = child.kill();
-            return Err(PhantomError::timeout("adb devices"));
-        }
-        Err(e) => {
-            return Err(PhantomError::error(
-                "adb",
-                &format!("failed to wait on adb process: {}", e),
-            ))
-        }
-    };
+    // Timeout via a killer thread: wait_with_timeout is unstable on this
+    // toolchain, so we spawn a thread that kills the child after the timeout.
+    let child_id = child.id();
+    let killer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(ADB_TIMEOUT_SECS));
+        let _ = std::process::Command::new("kill")
+            .arg(format!("{}", child_id))
+            .spawn();
+    });
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| PhantomError::error("adb", &format!("failed to read adb output: {}", e)))?;
+    let _ = killer.join();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     if stdout.len() > ADB_OUTPUT_LIMIT {
-        return Err(PhantomError::error(
-            "adb",
-            "output exceeds safety limit.",
-        ));
+        return Err(PhantomError::error("adb", "output exceeds safety limit."));
     }
 
     Ok(stdout.trim().to_string())

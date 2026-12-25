@@ -1,7 +1,6 @@
 {
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "description": "Least-privilege capability set for the PHANTOM main window. All privileged operations (database, ADB, host tools) are handled by typed Rust commands — no filesystem or shell permissions are exposed to the frontend.",
-  "capabilities": [
-    "core:default"
-  ]
+  "$schema": "https://tauri.app/v2/schema.json",
+  "identifier": "default",
+  "description": "Least-privilege capability set for the PHANTOM main window. All privileged operations are handled by typed Rust commands — no filesystem or shell permissions are exposed to the frontend.",
+  "capabilities": []
 }

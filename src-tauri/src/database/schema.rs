@@ -110,7 +110,7 @@ const INDEX_STATEMENTS: &[&str] = &[
  * Apply the full schema inside a single transaction with WAL mode,
  * foreign-key enforcement, and a busy timeout.
  */
-pub fn apply_schema(conn: &Connection) -> PhantomResult<()> {
+pub fn apply_schema(conn: &mut Connection) -> PhantomResult<()> {
     // WAL journal mode — concurrent readers, safe crash recovery
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // Enforce foreign keys
@@ -140,12 +140,18 @@ pub fn apply_schema(conn: &Connection) -> PhantomResult<()> {
  * Read the currently applied schema version. Returns 0 if no version recorded.
  */
 pub fn get_schema_version(conn: &Connection) -> PhantomResult<u32> {
-    let row: Option<u32> = conn
-        .query_row("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    Ok(row.unwrap_or(0))
+    let version: u32 = match conn.query_row(
+        "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    ) {
+        Ok(v) => v,
+        Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+        // Table does not exist yet (first run) — treat as version 0
+        Err(e) if e.to_string().contains("no such table") => 0,
+        Err(e) => return Err(PhantomError::from(e)),
+    };
+    Ok(version)
 }
 
 /**
@@ -153,7 +159,7 @@ pub fn get_schema_version(conn: &Connection) -> PhantomResult<u32> {
  * version is behind the current SCHEMA_VERSION. Duplicate migration
  * applications are prevented by the schema_version table.
  */
-pub fn run_migrations(conn: &Connection) -> PhantomResult<u32> {
+pub fn run_migrations(conn: &mut Connection) -> PhantomResult<u32> {
     let current = get_schema_version(conn)?;
     if current >= SCHEMA_VERSION {
         return Ok(current);
@@ -172,8 +178,8 @@ mod tests {
 
     #[test]
     fn apply_schema_creates_all_tables_and_indexes() {
-        let conn = Connection::open_in_memory().unwrap();
-        apply_schema(&conn).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_schema(&mut conn).unwrap();
 
         // Verify every expected table exists
         for table in [
@@ -199,28 +205,33 @@ mod tests {
 
     #[test]
     fn run_migrations_is_idempotent() {
-        let conn = Connection::open_in_memory().unwrap();
-        let v1 = run_migrations(&conn).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        let v1 = run_migrations(&mut conn).unwrap();
         assert_eq!(v1, SCHEMA_VERSION);
-        let v2 = run_migrations(&conn).unwrap();
+        let v2 = run_migrations(&mut conn).unwrap();
         assert_eq!(v2, SCHEMA_VERSION);
     }
 
     #[test]
     fn wal_mode_is_enabled() {
-        let conn = Connection::open_in_memory().unwrap();
-        apply_schema(&conn).unwrap();
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("phantom_wal_test_{}.db", std::process::id()));
+        let mut conn = Connection::open(&path).unwrap();
+        apply_schema(&mut conn).unwrap();
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
+        let _ = std::fs::remove_file(&path);
         assert_eq!(mode.to_lowercase(), "wal");
     }
 
     #[test]
     fn foreign_keys_are_enforced() {
-        let conn = Connection::open_in_memory().unwrap();
-        apply_schema(&conn).unwrap();
-        let on: bool = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_schema(&mut conn).unwrap();
+        let on: bool = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
         assert!(on);
     }
 }

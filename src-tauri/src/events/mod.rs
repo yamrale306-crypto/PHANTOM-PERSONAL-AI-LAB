@@ -1,4 +1,4 @@
-use crate::models::RuntimeEvent;
+pub use crate::models::RuntimeEvent;
 use serde::Serialize;
 use tauri::Emitter;
 
@@ -12,7 +12,10 @@ use tauri::Emitter;
 pub fn emit_event(event: &RuntimeEvent) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // The event name is stripped of the phantom:// prefix for Tauri's
     // string-based event system; the full form is preserved in the payload.
-    let tauri_event = event.event.strip_prefix("phantom://").unwrap_or(&event.event);
+    let tauri_event = event
+        .event
+        .strip_prefix("phantom://")
+        .unwrap_or(&event.event);
     // Emit a clone of the event as JSON-serializable payload.
     let payload = EventPayload {
         event: event.event.clone(),
@@ -51,7 +54,10 @@ pub fn emit_with_handle(
     handle: &tauri::AppHandle,
     event: &RuntimeEvent,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let tauri_event = event.event.strip_prefix("phantom://").unwrap_or(&event.event);
+    let tauri_event = event
+        .event
+        .strip_prefix("phantom://")
+        .unwrap_or(&event.event);
     let payload = EventPayload {
         event: event.event.clone(),
         timestamp: event.timestamp.clone(),

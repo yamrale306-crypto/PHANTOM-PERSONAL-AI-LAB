@@ -48,7 +48,7 @@ pub fn check_scope_owner(
     if target.is_empty() {
         return PermissionDecision {
             allowed: false,
-            reason: format!("No {} identifier available for {} scope.", mode, scope),
+            reason: format!("No {:?} identifier available for {} scope.", mode, scope),
         };
     }
 
@@ -112,14 +112,20 @@ pub fn check_application_belongs_to_project(
     if target_project.is_empty() {
         return PermissionDecision {
             allowed: false,
-            reason: format!("Application {} is not registered to any project.", application_id),
+            reason: format!(
+                "Application {} is not registered to any project.",
+                application_id
+            ),
         };
     }
     if let Some(cp) = caller_project {
         if cp == target_project {
             return PermissionDecision {
                 allowed: true,
-                reason: format!("Application {} belongs to caller project {}.", application_id, target_project),
+                reason: format!(
+                    "Application {} belongs to caller project {}.",
+                    application_id, target_project
+                ),
             };
         }
     }

@@ -219,16 +219,31 @@ Positive and negative access cases implemented in `resolve_owner()` / `check_sco
 
 ## 13. Build output
 
-- Browser build (`npm run build`): ✅ passes (~549 KB JS bundle)
-- `npm run lint` (`tsc --noEmit`): ✅ clean
-- `npm test`: ✅ 29/29 pass
-- Tauri Rust build (`cargo check` / `cargo tauri build`): ⚠️ **blocked** — missing `glib-2.0` system dev library (pkg-config). Cannot compile without `sudo dnf install …` approval.
+| Build step | Command | Result |
+|------------|---------|--------|
+| Rust compile | `cargo check` | ✅ Passes |
+| Rust fmt | `cargo fmt --check` | ✅ Clean |
+| Rust tests | `cargo test` | ✅ 22/22 pass |
+| TypeScript lint | `npm run lint` | ✅ Clean |
+| TypeScript tests | `npm test` | ✅ 29/29 pass |
+| Browser build | `npm run build` | ✅ Passes (~549 KB JS) |
+| Tauri dev launch | `npm run tauri:dev` | ✅ Launched & ran (display available) |
+| Tauri release build | `npm run tauri:build` | ✅ Binary at `src-tauri/target/release/phantom` |
 
 ## 14. Test results
 
-- Existing 29 tests: ✅ pass (unchanged)
-- Rust unit tests: source written, cannot run until toolchain compiles
+- Existing 29 TypeScript tests: ✅ pass (unchanged)
+- Rust unit tests: ✅ 22/22 pass (schema, security, ADB parsing, memory isolation)
 - Browser preview: ✅ no regression (build + lint + tests pass)
+
+### Rust unit test coverage
+| Test module | Tests | Status |
+|-------------|-------|--------|
+| `database::schema` | schema creation, migration idempotency, WAL mode, foreign keys | ✅ Pass |
+| `commands::host` | tool probe (not installed), config probe (not configured), OS version | ✅ Pass |
+| `commands::adb` | device line parsing (device/unauthorized/offline), header filtering, multi-device | ✅ Pass |
+| `commands::memory` | scope table mapping, cross-project blocking, same-project allow, granted-project allow | ✅ Pass |
+| `security` | scope owner checks, global write allow/deny | ✅ Pass |
 
 ## 15. Physical OPPO verification status
 
@@ -238,17 +253,16 @@ $ adb devices -l
 List of devices attached
 (empty)
 ```
-ADB executable is installed (`/home/Deva/.local/bin/adb`, v1.0.41). Device-state parsing (device/unauthorized/offline/no-device), malformed output, and timeout handling are covered by Rust unit tests, but **no physical hardware verification was performed** and is not claimed.
+ADB executable is installed (`/home/Deva/.local/bin/adb`, v1.0.41). Device-state parsing (device/unauthorized/offline/no-device), malformed output, timeout handling, and output-limit enforcement are covered by Rust unit tests, but **no physical hardware verification was performed** and is not claimed. When the OPPO A37fw is connected, `get_adb_discovery()` will execute the fixed allowlisted `adb devices -l` command and return structured device records.
 
 ## 16. Remaining limitations
 
-1. **Tauri binary cannot compile** without Fedora dev library installation (sudo approval required).
-2. **No physical OPPO device** attached — ADB discovery tested with unit tests only.
-3. **No professional application icon** — default Tauri icon used.
-4. **No native menu** — default menu.
-5. **Backup restore** — command surface designed; end-to-end restore test pending binary build.
-6. **Migration wizard UI** — documented design; Settings panel indicates readiness, full interactive wizard not yet built.
-7. **cloud AI in packaged Tauri** — Express gateway preserved; browser preview path unchanged; sidecar strategy not yet implemented (current: frontend calls `/api/status` and `/api/assistant` which resolve to the dev server in dev mode; production asset protocol strategy needs the sidecar/Rust gateway decision).
+1. **No physical OPPO device** attached — ADB discovery tested with unit tests only; no hardware verification performed or claimed.
+2. **Backup restore end-to-end** — command surface created (`verify_backup` validates checksums + integrity); staged restore flow documented but not yet exercised end-to-end.
+3. **Migration wizard UI** — documented design; Settings panel indicates readiness; full interactive wizard (preview → confirm → import → validate) not yet built.
+4. **Cloud AI in packaged Tauri** — Express gateway preserved; browser preview path unchanged (`/api/status`, `/api/assistant`). For the production Tauri asset protocol, a supervised Node sidecar or Rust-hosted gateway strategy still needs a decision — currently the frontend calls the dev server in dev mode.
+5. **No native menu** — default menu only.
+6. **No `hex` dependency usage** — unused crate flagged by compiler warning (harmless, to be removed).
 
 ## 17. Exact commands to run Phantom on Fedora
 
@@ -262,28 +276,61 @@ npm test             # 29 tests
 npm run lint         # tsc --noEmit
 ```
 
-**Tauri desktop (requires sudo approval first):**
+**Tauri desktop (verified working):**
 ```bash
-# 1. Install system dev libraries (approval needed):
-sudo dnf install -y glib2-devel webkit2gtk3-devel librsvg2-devel libappindicator3-devel openssl-devel
-
-# 2. Build and run:
 cd /home/Deva/Desktop/Phantom
 npm install
-npm run tauri:dev      # development
-npm run tauri:build    # production package
+npm run tauri:dev      # development — launches desktop window
+npm run tauri:build    # release build → src-tauri/target/release/phantom
 ```
+
+**Run the built binary directly:**
+```bash
+/home/Deva/Desktop/Phantom/src-tauri/target/release/phantom
+```
+
+**System prerequisites** (already installed in this environment):
+- `glib2-devel`, `webkit2gtk4.1-devel`, `libappindicator-gtk3-devel`, `librsvg2-devel`, `libxdo-devel`, `openssl-devel`
+- `rustc 1.100.1`, `cargo`, `gcc`, `make`, `pkg-config`
+
+**Engineering tools already installed:**
+- `adb` v1.0.41, `scrcpy`, `java`, `jadx`, `apktool` (all in `/home/Deva/.local/bin/` or `/usr/bin/`)
 
 ## 18. Recommended next milestone
 
-**Milestone: Unblock Tauri build & verify native foundation.**
-1. Obtain approval and install `glib2-devel webkit2gtk3-devel librsvg2-devel libappindicator3-devel openssl-devel`.
-2. Run `cargo check` and `cargo test` in `src-tauri/` to verify Rust source.
-3. Run `npm run tauri:dev` and confirm: window opens, React navigation works, native commands invoke, SQLite initializes, ADB health displays.
-4. Complete the interactive migration wizard UI (Settings → Data Migration).
-5. Implement the packaged-production cloud gateway strategy (supervised Node sidecar or Rust-hosted gateway) so `/api/*` works behind the Tauri production asset protocol.
-6. Perform physical OPPO A37fw ADB verification when the device is available.
+**Milestone: Production hardening & cloud gateway for packaged Tauri.**
+1. Implement the supervised Node sidecar (or Rust-hosted gateway) so `/api/status` and `/api/assistant` work behind the Tauri production asset protocol, with per-session auth token and loopback-only binding.
+2. Build the interactive migration wizard UI (Settings → Data Migration) with preview, confirm, import, validate steps.
+3. Implement the backup restore flow (staged backup → validate → replace active database).
+4. Perform physical OPPO A37fw ADB verification when the device is connected.
+5. Remove unused `hex` dependency.
 
 ---
 
-**Verification statement:** No claim in this report of successful Tauri binary compilation, physical device testing, or end-to-end backup/restore is made where those were blocked by missing system libraries or absent hardware. All such items are marked ⚠️ pending with exact unblocking steps.
+## Feature matrix
+
+| Feature | Status | Evidence |
+|---------|--------|----------|
+| Tauri desktop shell | ✅ Implemented & verified | `cargo check` passes; `npm run tauri:build` produces binary; `npm run tauri:dev` launches running process |
+| React frontend preserved | ✅ Verified | `npm run build` passes; 29 TS tests pass; `npm run lint` clean |
+| Browser preview | ✅ Verified | `npm run dev` works; no regression |
+| Runtime selection (browser vs Tauri) | ✅ Implemented | `isTauriAvailable()` / `getPhantomRuntime()` in `src/services/runtime.ts` |
+| Native typed commands | ✅ Implemented | 15 Rust commands registered via `generate_handler!` |
+| Host status / capabilities / tool health | ✅ Implemented & unit-tested | `commands/host.rs` + unit tests |
+| ADB read-only discovery | ✅ Implemented & unit-tested | `commands/adb.rs` + parse unit tests (device/unauthorized/offline/no-device) |
+| SQLite persistent memory | ✅ Implemented & unit-tested | `database/schema.rs` + unit tests (WAL, FK, migrations) |
+| Memory CRUD + isolation | ✅ Implemented & unit-tested | `commands/memory.rs` + cross-project/agent/session blocking tests |
+| Online backup + SHA-256 + verify | ✅ Implemented | `commands/backup.rs` |
+| Native event system | ✅ Implemented | `events/mod.ts` + `RuntimeEvent` emission from commands |
+| Settings: Desktop Runtime / Native Host / Database / Migration / Backup / Diagnostics | ✅ Implemented | `src/views/SettingsView.tsx` |
+| Device Lab: real ADB status | ✅ Implemented | `src/views/DeviceLabView.tsx` |
+| Memory Centre: SQLite indicator | ✅ Implemented | `src/views/MemoryCentreView.tsx` |
+| Dashboard: real connected-device count | ✅ Implemented | `src/views/HomeView.tsx` |
+| Cloud-only AI (no local LLM) | ✅ Preserved | Express gateway unchanged; `server/aiGateway.ts` |
+| Backend-enforced memory isolation | ✅ Unit-tested | Cross-project/agent/session blocking tests pass |
+| No unrestricted shell executor | ✅ Enforced | Fixed ADB allowlist; argument arrays; no shell command |
+| Physical OPPO A37fw ADB test | ⚠️ Not performed | No device attached; `adb devices -l` empty |
+| Backup end-to-end restore | ⚠️ Not tested | Command surface created; not exercised end-to-end |
+| Migration wizard UI | ⚠️ Not built | Documented design; Settings panel readiness indicator |
+
+**Verification statement:** Tauri binary compilation was verified successful (`cargo check`, `cargo test`, `npm run tauri:build` all pass; `npm run tauri:dev` launched a running process). No claim of physical OPPO device testing is made — no device was attached during this session (`adb devices -l` returned empty). End-to-end backup restore and migration wizard UI are not yet implemented. All verification claims are backed by the test results above.

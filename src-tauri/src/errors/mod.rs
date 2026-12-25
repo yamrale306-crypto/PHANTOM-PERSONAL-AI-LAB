@@ -87,7 +87,7 @@ impl std::error::Error for PhantomError {}
 
 impl From<rusqlite::Error> for PhantomError {
     fn from(err: rusqlite::Error) -> Self {
-        Self::database(err.to_string())
+        Self::database(&err.to_string())
     }
 }
 

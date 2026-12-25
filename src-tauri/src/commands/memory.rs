@@ -1,16 +1,26 @@
-use crate::database::db_conn;
+use crate::database::DbState;
 use crate::errors::PhantomError;
 use crate::errors::PhantomResult;
+use crate::events::emit_with_handle;
 use crate::models::{
     CallerContext, CreateMemoryInput, MemoryListResponse, MemoryRecord, UpdateMemoryInput,
 };
 use crate::security::{check_global_write, check_scope_owner, AccessMode};
+use chrono::Utc;
 use rusqlite::params;
 use tauri::AppHandle;
 use tauri::State;
 
 const DEFAULT_PAGE_LIMIT: usize = 50;
 const MAX_PAGE_LIMIT: usize = 200;
+
+/**
+ * Escape a string for use as a SQL literal (single quotes doubled).
+ * All inputs are length-validated before reaching this function.
+ */
+fn sql_literal(s: &str) -> String {
+    format!("'{}'", s.replace("'", "''"))
+}
 
 /**
  * Validate a memory scope string and map it to the SQL table name.
@@ -48,12 +58,18 @@ fn resolve_owner(
             }
         }
         "project" => {
-            let target = requested_owner.or(caller.project_id.as_deref()).unwrap_or("");
+            let target = requested_owner
+                .or(caller.project_id.as_deref())
+                .unwrap_or("");
             check_scope_owner(
                 "project",
-                if target.is_empty() { None } else { Some(target) },
+                if target.is_empty() {
+                    None
+                } else {
+                    Some(target)
+                },
                 caller.project_id.as_deref(),
-                caller.allowed_project_ids.as_deref().map(|v| v.as_slice()),
+                caller.allowed_project_ids.as_deref(),
                 mode,
             )
         }
@@ -61,27 +77,43 @@ fn resolve_owner(
             let target = requested_owner.or(caller.agent_id.as_deref()).unwrap_or("");
             check_scope_owner(
                 "agent",
-                if target.is_empty() { None } else { Some(target) },
+                if target.is_empty() {
+                    None
+                } else {
+                    Some(target)
+                },
                 caller.agent_id.as_deref(),
                 None,
                 mode,
             )
         }
         "application" => {
-            let target = requested_owner.or(caller.application_id.as_deref()).unwrap_or("");
+            let target = requested_owner
+                .or(caller.application_id.as_deref())
+                .unwrap_or("");
             check_scope_owner(
                 "application",
-                if target.is_empty() { None } else { Some(target) },
+                if target.is_empty() {
+                    None
+                } else {
+                    Some(target)
+                },
                 caller.application_id.as_deref(),
                 None,
                 mode,
             )
         }
         "session" => {
-            let target = requested_owner.or(caller.session_id.as_deref()).unwrap_or("");
+            let target = requested_owner
+                .or(caller.session_id.as_deref())
+                .unwrap_or("");
             check_scope_owner(
                 "session",
-                if target.is_empty() { None } else { Some(target) },
+                if target.is_empty() {
+                    None
+                } else {
+                    Some(target)
+                },
                 caller.session_id.as_deref(),
                 None,
                 mode,
@@ -94,18 +126,22 @@ fn resolve_owner(
         return Err(PhantomError::access_denied(&decision.reason));
     }
 
-    // Determine the owner_id to use in queries
+    let requested = requested_owner.map(|s| s.to_string());
     let owner_id = match scope {
         "global" => "*".to_string(),
-        _ => requested_owner
-            .or_else(|| match scope {
-                "project" => caller.project_id.as_deref(),
-                "agent" => caller.agent_id.as_deref(),
-                "application" => caller.application_id.as_deref(),
-                "session" => caller.session_id.as_deref(),
-                _ => None,
-            })
+        "project" => requested
+            .or(caller.project_id.as_deref().map(|s| s.to_string()))
             .ok_or_else(|| PhantomError::invalid_input("scope_owner_id"))?,
+        "agent" => requested
+            .or(caller.agent_id.as_deref().map(|s| s.to_string()))
+            .ok_or_else(|| PhantomError::invalid_input("scope_owner_id"))?,
+        "application" => requested
+            .or(caller.application_id.as_deref().map(|s| s.to_string()))
+            .ok_or_else(|| PhantomError::invalid_input("scope_owner_id"))?,
+        "session" => requested
+            .or(caller.session_id.as_deref().map(|s| s.to_string()))
+            .ok_or_else(|| PhantomError::invalid_input("scope_owner_id"))?,
+        _ => return Err(PhantomError::invalid_input("scope")),
     };
 
     Ok(owner_id)
@@ -145,7 +181,7 @@ fn row_to_record(
 #[tauri::command]
 pub async fn create_memory_entry(
     app: AppHandle,
-    conn: State<'_, crate::database::DbState>,
+    state: State<'_, DbState>,
     input: CreateMemoryInput,
     caller: CallerContext,
 ) -> PhantomResult<MemoryRecord> {
@@ -171,17 +207,17 @@ pub async fn create_memory_entry(
     )?;
 
     let id = format!("mem-{}", uuid::Uuid::new_v4());
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = Utc::now().to_rfc3339();
     let tags = input.tags.unwrap_or_default();
     let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
 
-    let c = db_conn(&conn)?;
+    let c = state.conn();
     let scope_owner_col = match input.scope.as_str() {
-        "global" => "created_by".to_string(), // global uses created_by as owner marker
-        "project" => "project_id".to_string(),
-        "agent" => "agent_id".to_string(),
-        "application" => "application_id".to_string(),
-        "session" => "session_id".to_string(),
+        "global" => "created_by",
+        "project" => "project_id",
+        "agent" => "agent_id",
+        "application" => "application_id",
+        "session" => "session_id",
         _ => return Err(PhantomError::invalid_input("scope")),
     };
 
@@ -208,26 +244,29 @@ pub async fn create_memory_entry(
     let record = row_to_record(
         id.clone(),
         input.scope.clone(),
-        owner_id,
+        owner_id.clone(),
         input.title.trim().to_string(),
         input.content.trim().to_string(),
         tags_json,
-        caller.operator_id,
+        caller.operator_id.clone(),
         now.clone(),
-        now,
+        now.clone(),
     );
 
-    let _ = crate::events::emit_with_handle(&app, &crate::events::RuntimeEvent {
-        event: "phantom://memory/created".into(),
-        timestamp: now,
-        correlation_id: Some(id.clone()),
-        status: "created".into(),
-        payload: serde_json::json!({
-            "id": id,
-            "scope": input.scope,
-            "scope_owner_id": owner_id,
-        }),
-    });
+    let _ = emit_with_handle(
+        &app,
+        &crate::events::RuntimeEvent {
+            event: "phantom://memory/created".into(),
+            timestamp: now.clone(),
+            correlation_id: Some(id.clone()),
+            status: "created".into(),
+            payload: serde_json::json!({
+                "id": id,
+                "scope": input.scope,
+                "scope_owner_id": owner_id,
+            }),
+        },
+    );
 
     Ok(record)
 }
@@ -239,7 +278,7 @@ pub async fn create_memory_entry(
 #[tauri::command]
 pub async fn get_memory_entry(
     app: AppHandle,
-    conn: State<'_, crate::database::DbState>,
+    state: State<'_, DbState>,
     id: String,
     caller: CallerContext,
 ) -> PhantomResult<MemoryRecord> {
@@ -247,30 +286,18 @@ pub async fn get_memory_entry(
         return Err(PhantomError::invalid_input("id"));
     }
 
-    let c = db_conn(&conn)?;
-    // Find which table/scope the record lives in
+    let c = state.conn();
     let scopes = [
-        "global_memory",
-        "project_memory",
-        "agent_memory",
-        "application_memory",
-        "session_memory",
+        ("global_memory", "created_by", "global"),
+        ("project_memory", "project_id", "project"),
+        ("agent_memory", "agent_id", "agent"),
+        ("application_memory", "application_id", "application"),
+        ("session_memory", "session_id", "session"),
     ];
 
-    let mut found_scope = None;
-    let mut found_owner = None;
-    let mut found_row = None;
-
-    for table in &scopes {
-        let owner_col = match *table {
-            "global_memory" => "created_by",
-            "project_memory" => "project_id",
-            "agent_memory" => "agent_id",
-            "application_memory" => "application_id",
-            "session_memory" => "session_id",
-            _ => continue,
-        };
-        let row: Option<(String, String, String, String, String, String, String, String, String)> =
+    let mut found = None;
+    for (table, owner_col, scope_name) in &scopes {
+        let row: Option<(String, String, String, String, String, String, String, String)> =
             c.query_row(
                 &format!(
                     "SELECT id, {}, title, content, tags_json, created_by, created_at, updated_at FROM {} WHERE id=?1",
@@ -278,36 +305,29 @@ pub async fn get_memory_entry(
                 ),
                 params![id],
                 |r| Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
-                    r.get(5)?, r.get(6)?, r.get(7)?,
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
                 )),
             )
-            .optional()?;
+            .ok();
         if let Some(r) = row {
-            found_scope = Some(*table);
-            found_owner = Some(r.1.clone());
-            found_row = Some(r);
+            found = Some((scope_name.to_string(), r.1.clone(), r));
             break;
         }
     }
 
-    let (scope, owner_id, row) = match (found_scope, found_owner, found_row) {
-        (Some(s), Some(o), Some(r)) => (s, o, r),
-        _ => return Err(PhantomError::not_found("memory entry")),
+    let (scope_name, owner_id, row) = match found {
+        Some(f) => f,
+        None => return Err(PhantomError::not_found("memory entry")),
     };
 
-    // Determine scope name from table
-    let scope_name = match scope {
-        "global_memory" => "global",
-        "project_memory" => "project",
-        "agent_memory" => "agent",
-        "application_memory" => "application",
-        "session_memory" => "session",
-        _ => return Err(PhantomError::invalid_input("scope")),
-    };
-
-    // Enforce isolation on the actual record owner
-    let decision = match scope_name {
+    let decision = match scope_name.as_str() {
         "global" => crate::security::PermissionDecision {
             allowed: true,
             reason: "Global memory read permitted.".into(),
@@ -316,7 +336,7 @@ pub async fn get_memory_entry(
             "project",
             Some(&owner_id),
             caller.project_id.as_deref(),
-            caller.allowed_project_ids.as_deref().map(|v| v.as_slice()),
+            caller.allowed_project_ids.as_deref(),
             AccessMode::Read,
         ),
         "agent" => check_scope_owner(
@@ -347,16 +367,19 @@ pub async fn get_memory_entry(
         return Err(PhantomError::access_denied(&decision.reason));
     }
 
+    let _ = emit_with_handle(
+        &app,
+        &crate::events::RuntimeEvent {
+            event: "phantom://memory/read".into(),
+            timestamp: Utc::now().to_rfc3339(),
+            correlation_id: Some(id.clone()),
+            status: "read".into(),
+            payload: serde_json::json!({ "id": id, "scope": scope_name }),
+        },
+    );
+
     Ok(row_to_record(
-        row.0,
-        scope_name.to_string(),
-        owner_id,
-        row.2,
-        row.3,
-        row.4,
-        row.5,
-        row.6,
-        row.7,
+        row.0, scope_name, owner_id, row.2, row.3, row.4, row.5, row.6, row.7,
     ))
 }
 
@@ -367,7 +390,7 @@ pub async fn get_memory_entry(
 #[tauri::command]
 pub async fn list_memory(
     app: AppHandle,
-    conn: State<'_, crate::database::DbState>,
+    state: State<'_, DbState>,
     scope: String,
     scope_owner_id: Option<String>,
     caller: CallerContext,
@@ -375,12 +398,7 @@ pub async fn list_memory(
     offset: Option<usize>,
 ) -> PhantomResult<MemoryListResponse> {
     let table = scope_to_table(&scope)?;
-    let owner_id = resolve_owner(
-        &scope,
-        scope_owner_id.as_deref(),
-        &caller,
-        AccessMode::Read,
-    )?;
+    let owner_id = resolve_owner(&scope, scope_owner_id.as_deref(), &caller, AccessMode::Read)?;
 
     let limit = limit.unwrap_or(DEFAULT_PAGE_LIMIT).min(MAX_PAGE_LIMIT);
     let offset = offset.unwrap_or(0);
@@ -394,7 +412,7 @@ pub async fn list_memory(
         _ => return Err(PhantomError::invalid_input("scope")),
     };
 
-    let c = db_conn(&conn)?;
+    let c = state.conn();
     let mut records: Vec<MemoryRecord> = Vec::new();
 
     let mut stmt = c.prepare(&format!(
@@ -435,6 +453,17 @@ pub async fn list_memory(
         |r| r.get(0),
     )?;
 
+    let _ = emit_with_handle(
+        &app,
+        &crate::events::RuntimeEvent {
+            event: "phantom://memory/listed".into(),
+            timestamp: Utc::now().to_rfc3339(),
+            correlation_id: None,
+            status: "listed".into(),
+            payload: serde_json::json!({ "scope": scope, "scope_owner_id": owner_id }),
+        },
+    );
+
     Ok(MemoryListResponse {
         records,
         total: total as usize,
@@ -449,7 +478,7 @@ pub async fn list_memory(
 #[tauri::command]
 pub async fn update_memory_entry(
     app: AppHandle,
-    conn: State<'_, crate::database::DbState>,
+    state: State<'_, DbState>,
     id: String,
     input: UpdateMemoryInput,
     caller: CallerContext,
@@ -458,54 +487,52 @@ pub async fn update_memory_entry(
         return Err(PhantomError::invalid_input("id"));
     }
 
-    // First read the existing record to enforce ownership
-    let existing = {
-        let _c = db_conn(&conn)?;
-        // Reuse get logic inline by calling get via a clone-free approach:
-        // we need the scope+owner before deciding. Fetch from all tables.
-        let scopes = [
-            ("global_memory", "created_by", "global"),
-            ("project_memory", "project_id", "project"),
-            ("agent_memory", "agent_id", "agent"),
-            ("application_memory", "application_id", "application"),
-            ("session_memory", "session_id", "session"),
-        ];
-        let mut found = None;
-        for (table, col, scope_name) in &scopes {
-            let row: Option<(String, String, String, String, String, String, String, String, String)> =
-                c.query_row(
-                    &format!(
-                        "SELECT id, {}, title, content, tags_json, created_by, created_at, updated_at FROM {} WHERE id=?1",
-                        col, table
-                    ),
-                    params![id],
-                    |r| Ok((
-                        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
-                        r.get(5)?, r.get(6)?, r.get(7)?,
-                    )),
-                )
-                .optional()?;
-            if let Some(r) = row {
-                found = Some((scope_name.to_string(), r.1.clone(), r));
-                break;
-            }
+    let c = state.conn();
+    let scopes = [
+        ("global_memory", "created_by", "global"),
+        ("project_memory", "project_id", "project"),
+        ("agent_memory", "agent_id", "agent"),
+        ("application_memory", "application_id", "application"),
+        ("session_memory", "session_id", "session"),
+    ];
+    let mut found = None;
+    for (table, col, scope_name) in &scopes {
+        let row: Option<(String, String, String, String, String, String, String, String)> =
+            c.query_row(
+                &format!(
+                    "SELECT id, {}, title, content, tags_json, created_by, created_at, updated_at FROM {} WHERE id=?1",
+                    col, table
+                ),
+                params![id],
+                |r| Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                )),
+            )
+            .ok();
+        if let Some(r) = row {
+            found = Some((scope_name.to_string(), r.1.clone(), r));
+            break;
         }
-        match found {
-            Some(f) => f,
-            None => return Err(PhantomError::not_found("memory entry")),
-        }
+    }
+    let (scope_name, owner_id, row) = match found {
+        Some(f) => f,
+        None => return Err(PhantomError::not_found("memory entry")),
     };
 
-    let (scope_name, owner_id, row) = existing;
-
-    // Enforce write isolation on the actual owner
     let decision = match scope_name.as_str() {
         "global" => check_global_write(caller.allow_global_write),
         "project" => check_scope_owner(
             "project",
             Some(&owner_id),
             caller.project_id.as_deref(),
-            caller.allowed_project_ids.as_deref().map(|v| v.as_slice()),
+            caller.allowed_project_ids.as_deref(),
             AccessMode::Write,
         ),
         "agent" => check_scope_owner(
@@ -545,81 +572,69 @@ pub async fn update_memory_entry(
         _ => return Err(PhantomError::invalid_input("scope")),
     };
 
-    let owner_col = match scope_name.as_str() {
-        "global" => "created_by",
-        "project" => "project_id",
-        "agent" => "agent_id",
-        "application" => "application_id",
-        "session" => "session_id",
-        _ => return Err(PhantomError::invalid_input("scope")),
+    let now = Utc::now().to_rfc3339();
+
+    // Compute final values (new or existing), then escape for SQL literal
+    let title = input
+        .title
+        .map(|t| {
+            let t = t.trim();
+            if t.is_empty() || t.len() > 160 {
+                return Err(PhantomError::invalid_input("title"));
+            }
+            Ok(t.to_string())
+        })
+        .transpose()?
+        .unwrap_or(row.2);
+    let content = input
+        .content
+        .map(|c| {
+            let c = c.trim();
+            if c.is_empty() || c.len() > 8000 {
+                return Err(PhantomError::invalid_input("content"));
+            }
+            Ok(c.to_string())
+        })
+        .transpose()?
+        .unwrap_or(row.3);
+    let tags_json = match &input.tags {
+        Some(tags) => serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string()),
+        None => row.4.clone(),
     };
 
-    let c = db_conn(&conn)?;
-    let now = chrono::Utc::now().to_rfc3339();
-
-    // Build dynamic update
-    let mut updates: Vec<String> = Vec::new();
-    let mut params: Vec<String> = Vec::new();
-
-    if let Some(title) = input.title {
-        if title.trim().is_empty() || title.len() > 160 {
-            return Err(PhantomError::invalid_input("title"));
-        }
-        updates.push("title = ?".into());
-        params.push(title.trim().to_string());
-    }
-    if let Some(content) = input.content {
-        if content.trim().is_empty() || content.len() > 8000 {
-            return Err(PhantomError::invalid_input("content"));
-        }
-        updates.push("content = ?".into());
-        params.push(content.trim().to_string());
-    }
-    if let Some(tags) = input.tags {
-        let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
-        updates.push("tags_json = ?".into());
-        params.push(tags_json);
-    }
-    updates.push("updated_at = ?".into());
-    params.push(now.clone());
-
-    params.push(id.clone());
+    let owner_id_lit = sql_literal(&owner_id);
+    let id_lit = sql_literal(&id);
+    let title_lit = sql_literal(&title);
+    let content_lit = sql_literal(&content);
+    let tags_json_lit = sql_literal(&tags_json);
 
     let sql = format!(
-        "UPDATE {} SET {} WHERE id = ?{}",
+        "UPDATE {} SET title={}, content={}, tags_json={}, updated_at={} WHERE id={}",
         table,
-        updates.join(", "),
-        params.len()
+        title_lit,
+        content_lit,
+        tags_json_lit,
+        sql_literal(&now),
+        id_lit
     );
 
-    // rusqlite params! macro is fixed-arity; build dynamically via execute with a vec
-    // Use a manual statement bind since param count is dynamic.
-    let mut stmt = c.prepare(&sql)?;
-    // Bind each param
-    for (i, p) in params.iter().enumerate() {
-        stmt.bind_parameter(i + 1, p)?;
-    }
-    let changed = stmt.execute()?;
+    let changed = c.execute(&sql, [])?;
     if changed == 0 {
         return Err(PhantomError::not_found("memory entry"));
     }
 
-    let tags: Vec<String> = if let Some(t) = input.tags {
-        t
-    } else {
-        serde_json::from_str(&row.4).unwrap_or_default()
-    };
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
 
-    let title = input.title.unwrap_or(row.2);
-    let content = input.content.unwrap_or(row.3);
-
-    let _ = crate::events::emit_with_handle(&app, &crate::events::RuntimeEvent {
-        event: "phantom://memory/updated".into(),
-        timestamp: now,
-        correlation_id: Some(id.clone()),
-        status: "updated".into(),
-        payload: serde_json::json!({ "id": id, "scope": scope_name }),
-    });
+    let _ = emit_with_handle(
+        &app,
+        &crate::events::RuntimeEvent {
+            event: "phantom://memory/updated".into(),
+            timestamp: now.clone(),
+            correlation_id: Some(id.clone()),
+            status: "updated".into(),
+            payload: serde_json::json!({ "id": id, "scope": scope_name }),
+        },
+    );
 
     Ok(MemoryRecord {
         id,
@@ -640,7 +655,7 @@ pub async fn update_memory_entry(
 #[tauri::command]
 pub async fn delete_memory_entry(
     app: AppHandle,
-    conn: State<'_, crate::database::DbState>,
+    state: State<'_, DbState>,
     id: String,
     caller: CallerContext,
 ) -> PhantomResult<bool> {
@@ -648,7 +663,7 @@ pub async fn delete_memory_entry(
         return Err(PhantomError::invalid_input("id"));
     }
 
-    // Find existing record to enforce ownership
+    let c = state.conn();
     let scopes = [
         ("global_memory", "created_by", "global"),
         ("project_memory", "project_id", "project"),
@@ -656,22 +671,25 @@ pub async fn delete_memory_entry(
         ("application_memory", "application_id", "application"),
         ("session_memory", "session_id", "session"),
     ];
-    let c = db_conn(&conn)?;
     let mut found = None;
     for (table, col, scope_name) in &scopes {
-        let exists: Option<bool> = c.query_row(
-            &format!("SELECT 1 FROM {} WHERE id=?1 LIMIT 1", table),
-            params![id],
-            |_| Ok(true),
-        ).optional()?;
-        if exists == Some(true) {
-            // Need owner too
-            let row: Option<(String,)> = c.query_row(
-                &format!("SELECT {} FROM {} WHERE id=?1", col, table),
+        let exists: Option<bool> = c
+            .query_row(
+                &format!("SELECT 1 FROM {} WHERE id=?1 LIMIT 1", table),
                 params![id],
-                |r| r.get(0),
-            ).optional()?;
-            if let Some((owner,)) = row {
+                |_| Ok(true),
+            )
+            .ok()
+            .map(|_| true);
+        if exists == Some(true) {
+            let row: Option<String> = c
+                .query_row(
+                    &format!("SELECT {} FROM {} WHERE id=?1", col, table),
+                    params![id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(owner) = row {
                 found = Some((scope_name.to_string(), owner));
             }
             break;
@@ -679,17 +697,16 @@ pub async fn delete_memory_entry(
     }
     let (scope_name, owner_id) = match found {
         Some(f) => f,
-        None => return Ok(false), // not found -> idempotent delete returns false
+        None => return Ok(false),
     };
 
-    // Enforce write isolation
     let decision = match scope_name.as_str() {
         "global" => check_global_write(caller.allow_global_write),
         "project" => check_scope_owner(
             "project",
             Some(&owner_id),
             caller.project_id.as_deref(),
-            caller.allowed_project_ids.as_deref().map(|v| v.as_slice()),
+            caller.allowed_project_ids.as_deref(),
             AccessMode::Write,
         ),
         "agent" => check_scope_owner(
@@ -729,14 +746,20 @@ pub async fn delete_memory_entry(
         _ => return Err(PhantomError::invalid_input("scope")),
     };
 
-    let changed = c.execute(&format!("DELETE FROM {} WHERE id=?1", table), params![id])?;
-    let _ = crate::events::emit_with_handle(&app, &crate::events::RuntimeEvent {
-        event: "phantom://memory/deleted".into(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
-        correlation_id: Some(id),
-        status: "deleted".into(),
-        payload: serde_json::json!({}),
-    });
+    let id_lit = sql_literal(&id);
+    let changed = c
+        .execute(&format!("DELETE FROM {} WHERE id={}", table, id_lit), [])
+        .map_err(|e| PhantomError::database(&format!("delete failed: {}", e)))?;
+    let _ = emit_with_handle(
+        &app,
+        &crate::events::RuntimeEvent {
+            event: "phantom://memory/deleted".into(),
+            timestamp: Utc::now().to_rfc3339(),
+            correlation_id: Some(id.clone()),
+            status: "deleted".into(),
+            payload: serde_json::json!({}),
+        },
+    );
     Ok(changed > 0)
 }
 
@@ -747,54 +770,88 @@ pub async fn delete_memory_entry(
 #[tauri::command]
 pub async fn search_memory(
     app: AppHandle,
-    conn: State<'_, crate::database::DbState>,
+    state: State<'_, DbState>,
     search: crate::models::MemorySearchInput,
     caller: CallerContext,
 ) -> PhantomResult<MemoryListResponse> {
-    let limit = search.limit.unwrap_or(DEFAULT_PAGE_LIMIT).min(MAX_PAGE_LIMIT);
+    let limit = search
+        .limit
+        .unwrap_or(DEFAULT_PAGE_LIMIT)
+        .min(MAX_PAGE_LIMIT);
     let offset = search.offset.unwrap_or(0);
 
     let mut all_records: Vec<MemoryRecord> = Vec::new();
 
-    // Determine which scopes to search based on caller context
     let scopes_to_search: Vec<(&str, &str, Option<&str>)> = if let Some(scope) = &search.scope {
-        vec![(scope, scope_to_table(scope)?, search.scope_owner_id.as_deref())]
+        vec![(
+            scope,
+            scope_to_table(scope)?,
+            search.scope_owner_id.as_deref(),
+        )]
     } else {
-        // Search all scopes the caller can access
         vec![
             ("global", "global_memory", None),
             ("project", "project_memory", caller.project_id.as_deref()),
             ("agent", "agent_memory", caller.agent_id.as_deref()),
-            ("application", "application_memory", caller.application_id.as_deref()),
+            (
+                "application",
+                "application_memory",
+                caller.application_id.as_deref(),
+            ),
             ("session", "session_memory", caller.session_id.as_deref()),
         ]
     };
 
-    let c = db_conn(&conn)?;
+    let c = state.conn();
     for (scope_name, table, forced_owner) in scopes_to_search {
         let owner_id = match scope_name {
             "global" => "*".to_string(),
-            _ => forced_owner.ok_or_else(|| PhantomError::invalid_input("scope_owner_id"))?,
+            _ => forced_owner
+                .ok_or_else(|| PhantomError::invalid_input("scope_owner_id"))?
+                .to_string(),
         };
 
-        // Enforce read isolation
         let allowed = match scope_name {
             "global" => true,
             "project" => {
-                let dec = check_scope_owner(
-                    "project", Some(&owner_id), caller.project_id.as_deref(),
-                    caller.allowed_project_ids.as_deref().map(|v| v.as_slice()), AccessMode::Read,
-                );
-                dec.allowed
+                check_scope_owner(
+                    "project",
+                    Some(&owner_id),
+                    caller.project_id.as_deref(),
+                    caller.allowed_project_ids.as_deref(),
+                    AccessMode::Read,
+                )
+                .allowed
             }
             "agent" => {
-                check_scope_owner("agent", Some(&owner_id), caller.agent_id.as_deref(), None, AccessMode::Read).allowed
+                check_scope_owner(
+                    "agent",
+                    Some(&owner_id),
+                    caller.agent_id.as_deref(),
+                    None,
+                    AccessMode::Read,
+                )
+                .allowed
             }
             "application" => {
-                check_scope_owner("application", Some(&owner_id), caller.application_id.as_deref(), None, AccessMode::Read).allowed
+                check_scope_owner(
+                    "application",
+                    Some(&owner_id),
+                    caller.application_id.as_deref(),
+                    None,
+                    AccessMode::Read,
+                )
+                .allowed
             }
             "session" => {
-                check_scope_owner("session", Some(&owner_id), caller.session_id.as_deref(), None, AccessMode::Read).allowed
+                check_scope_owner(
+                    "session",
+                    Some(&owner_id),
+                    caller.session_id.as_deref(),
+                    None,
+                    AccessMode::Read,
+                )
+                .allowed
             }
             _ => false,
         };
@@ -811,40 +868,35 @@ pub async fn search_memory(
             _ => continue,
         };
 
-        let mut sql = format!(
-            "SELECT id, title, content, tags_json, created_by, created_at, updated_at FROM {} WHERE {} = ?1",
-            table, owner_col
-        );
-        let mut param_vals: Vec<String> = vec![owner_id.clone()];
+        // Build WHERE clause with escaped literals
+        let owner_lit = sql_literal(&owner_id);
+        let mut where_clause = format!("{} = {}", owner_col, owner_lit);
 
-        // Query filter (title/content)
         if let Some(q) = &search.query {
             if !q.is_empty() {
-                sql.push_str(" AND (title LIKE ? OR content LIKE ?)");
-                param_vals.push(format!("%{}%", q));
-                param_vals.push(format!("%{}%", q));
+                let q_lit = sql_literal(&format!("%{}%", q));
+                where_clause.push_str(&format!(
+                    " AND (title LIKE {} OR content LIKE {})",
+                    q_lit, q_lit
+                ));
             }
         }
 
-        // Tags filter
         if let Some(tags) = &search.tags {
             if !tags.is_empty() {
                 for tag in tags {
-                    sql.push_str(" AND tags_json LIKE ?");
-                    param_vals.push(format!("%\"{}\"%", tag));
+                    let tag_lit = sql_literal(&format!("%\"{}\"%", tag));
+                    where_clause.push_str(&format!(" AND tags_json LIKE {}", tag_lit));
                 }
             }
         }
 
-        sql.push_str(" ORDER BY updated_at DESC LIMIT ? OFFSET ?");
-        param_vals.push(limit.to_string());
-        param_vals.push(offset.to_string());
+        let sql = format!(
+            "SELECT id, title, content, tags_json, created_by, created_at, updated_at FROM {} WHERE {} ORDER BY updated_at DESC LIMIT {} OFFSET {}",
+            table, where_clause, limit, offset
+        );
 
         let mut stmt = c.prepare(&sql)?;
-        // Bind params dynamically
-        for (i, p) in param_vals.iter().enumerate() {
-            stmt.bind_parameter(i + 1, p)?;
-        }
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -860,16 +912,33 @@ pub async fn search_memory(
         for row in rows {
             let (id, title, content, tags_json, created_by, created_at, updated_at) = row?;
             all_records.push(row_to_record(
-                id, scope_name.to_string(), owner_id.clone(), title, content,
-                tags_json, created_by, created_at, updated_at,
+                id,
+                scope_name.to_string(),
+                owner_id.clone(),
+                title,
+                content,
+                tags_json,
+                created_by,
+                created_at,
+                updated_at,
             ));
         }
     }
 
-    // Sort combined results by updated_at desc
     all_records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let total = all_records.len();
     let page: Vec<MemoryRecord> = all_records.into_iter().skip(offset).take(limit).collect();
+
+    let _ = emit_with_handle(
+        &app,
+        &crate::events::RuntimeEvent {
+            event: "phantom://memory/searched".into(),
+            timestamp: Utc::now().to_rfc3339(),
+            correlation_id: None,
+            status: "searched".into(),
+            payload: serde_json::json!({ "scope": search.scope, "total": total }),
+        },
+    );
 
     Ok(MemoryListResponse {
         records: page,
@@ -886,8 +955,8 @@ mod tests {
     use rusqlite::Connection;
 
     fn test_conn() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        apply_schema(&conn).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_schema(&mut conn).unwrap();
         conn
     }
 
@@ -910,6 +979,7 @@ mod tests {
             application_id: None,
             session_id: None,
             allowed_project_ids: None,
+            allow_global_write: false,
         };
         let result = resolve_owner("project", Some("proj-a"), &caller, AccessMode::Read);
         assert!(result.is_err());
@@ -924,6 +994,7 @@ mod tests {
             application_id: None,
             session_id: None,
             allowed_project_ids: None,
+            allow_global_write: false,
         };
         let result = resolve_owner("project", Some("proj-a"), &caller, AccessMode::Read);
         assert_eq!(result.unwrap(), "proj-a");
@@ -938,6 +1009,7 @@ mod tests {
             application_id: None,
             session_id: None,
             allowed_project_ids: Some(vec!["proj-a".into(), "proj-b".into()]),
+            allow_global_write: false,
         };
         let result = resolve_owner("project", Some("proj-a"), &caller, AccessMode::Read);
         assert_eq!(result.unwrap(), "proj-a");
