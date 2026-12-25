@@ -202,7 +202,7 @@ pub struct BackupListEntry {
 }
 
 // ---------------------------------------------------------------------------
-// Event models
+// Runtime event models
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,4 +212,160 @@ pub struct RuntimeEvent {
     pub correlation_id: Option<String>,
     pub status: String,
     pub payload: serde_json::Value,
+}
+
+// ---------------------------------------------------------------------------
+// APK analysis models
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkImportResponse {
+    pub artifact_id: String,
+    pub file_name: String,
+    pub stored_path: String,
+    pub sha256: String,
+    pub sha1: String,
+    pub size_bytes: u64,
+    pub imported_at: String,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkValidateResponse {
+    pub artifact_id: String,
+    pub valid: bool,
+    pub zip_entries: usize,
+    pub has_manifest: bool,
+    pub has_dex: bool,
+    pub dex_count: u32,
+    pub suspicious_entries: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComponentEntry {
+    pub name: String,
+    pub exported: Option<bool>,
+    pub permission: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkMetadataResponse {
+    pub artifact_id: String,
+    pub package_name: Option<String>,
+    pub version_name: Option<String>,
+    pub version_code: Option<i32>,
+    pub min_sdk: Option<i32>,
+    pub target_sdk: Option<i32>,
+    pub application_label: Option<String>,
+    pub permissions: Vec<String>,
+    pub activities: Vec<ComponentEntry>,
+    pub services: Vec<ComponentEntry>,
+    pub receivers: Vec<ComponentEntry>,
+    pub providers: Vec<ComponentEntry>,
+    pub native_libraries: Vec<String>,
+    pub debuggable: bool,
+    pub allow_backup: bool,
+    pub uses_cleartext_traffic: bool,
+    pub signing_info: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkJadxDecompileResponse {
+    pub artifact_id: String,
+    pub job_id: String,
+    pub status: String,
+    pub output_dir: String,
+    pub class_count: usize,
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JadxFileEntry {
+    pub path: String,
+    pub language: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkJadxListResponse {
+    pub artifact_id: String,
+    pub job_id: String,
+    pub files: Vec<JadxFileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkJadxReadResponse {
+    pub artifact_id: String,
+    pub job_id: String,
+    pub file_path: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkApktoolDecodeResponse {
+    pub artifact_id: String,
+    pub job_id: String,
+    pub status: String,
+    pub output_dir: String,
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApktoolFileEntry {
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkApktoolListResponse {
+    pub artifact_id: String,
+    pub job_id: String,
+    pub files: Vec<ApktoolFileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkCompareResponse {
+    pub base_artifact_id: String,
+    pub target_artifact_id: String,
+    pub sha256_base: String,
+    pub sha256_target: String,
+    pub package_name_changed: bool,
+    pub package_name_base: Option<String>,
+    pub package_name_target: Option<String>,
+    pub version_changed: bool,
+    pub version_base: Option<String>,
+    pub version_target: Option<String>,
+    pub min_sdk_changed: bool,
+    pub min_sdk_base: Option<i32>,
+    pub min_sdk_target: Option<i32>,
+    pub target_sdk_changed: bool,
+    pub target_sdk_base: Option<i32>,
+    pub target_sdk_target: Option<i32>,
+    pub added_permissions: Vec<String>,
+    pub removed_permissions: Vec<String>,
+    pub added_activities: Vec<String>,
+    pub removed_activities: Vec<String>,
+    pub added_native_libs: Vec<String>,
+    pub removed_native_libs: Vec<String>,
+    pub debuggable_changed: bool,
+    pub allow_backup_changed: bool,
+    pub cleartext_changed: bool,
+    pub dex_count_changed: bool,
+    pub dex_count_base: u32,
+    pub dex_count_target: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApkJobRecord {
+    pub job_id: String,
+    pub artifact_id: String,
+    pub job_type: String,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub output_dir: Option<String>,
+    pub error: Option<String>,
+    pub tool_version: Option<String>,
 }

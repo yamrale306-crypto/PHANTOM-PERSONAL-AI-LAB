@@ -39,6 +39,12 @@ lazy_static = "1.4"
 # Hex encoding for checksums/digests
 hex = "0.4"
 
+# ZIP archive handling for APK validation
+zip = "0.6"
+
+# SHA-1 checksums for APK import
+sha1 = "0.10"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

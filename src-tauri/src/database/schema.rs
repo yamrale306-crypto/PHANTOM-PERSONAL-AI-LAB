@@ -5,7 +5,7 @@ use rusqlite::Connection;
 /**
  * Current schema version. Increment on every breaking schema change.
  */
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /**
  * All DDL statements for the initial schema, in dependency order.
@@ -91,6 +91,29 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         app_version TEXT NOT NULL,
         verified INTEGER NOT NULL DEFAULT 0
     );"#,
+    // APK artifacts — imported APK packages stored in app-data directory
+    r#"CREATE TABLE IF NOT EXISTS apk_artifacts (
+        artifact_id TEXT PRIMARY KEY,
+        file_name TEXT NOT NULL,
+        stored_path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        sha1 TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        imported_at TEXT NOT NULL,
+        project_id TEXT
+    );"#,
+    // APK analysis jobs — persistent records of JADX/apktool/import runs
+    r#"CREATE TABLE IF NOT EXISTS apk_analysis_jobs (
+        job_id TEXT PRIMARY KEY,
+        artifact_id TEXT NOT NULL,
+        job_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        output_dir TEXT,
+        error TEXT,
+        tool_version TEXT
+    );"#,
 ];
 
 /**
@@ -104,6 +127,9 @@ const INDEX_STATEMENTS: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS idx_global_memory_created_by ON global_memory(created_by);"#,
     r#"CREATE INDEX IF NOT EXISTS idx_memory_grants_grantee ON memory_grants(grantee_id, scope, scope_owner_id);"#,
     r#"CREATE INDEX IF NOT EXISTS idx_backups_created_at ON backups(created_at);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_apk_artifacts_sha256 ON apk_artifacts(sha256);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_apk_analysis_jobs_artifact ON apk_analysis_jobs(artifact_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_apk_analysis_jobs_status ON apk_analysis_jobs(status);"#,
 ];
 
 /**
@@ -191,6 +217,8 @@ mod tests {
             "session_memory",
             "memory_grants",
             "backups",
+            "apk_artifacts",
+            "apk_analysis_jobs",
         ] {
             let count: u32 = conn
                 .query_row(

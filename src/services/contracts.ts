@@ -406,3 +406,197 @@ export interface PhantomRuntime {
   orchestrator: AgentOrchestratorAdapter;
   bridges: BridgeHealth[];
 }
+
+/* ------------------------------------------------------------------ */
+/* APK analysis contracts                                             */
+/* ------------------------------------------------------------------ */
+
+export interface ComponentEntry {
+  name: string;
+  exported: boolean | null;
+  permission: string | null;
+}
+
+export interface ApkImportRequest {
+  source_path: string;
+  project_id?: string;
+}
+
+export interface ApkImportResponse {
+  artifact_id: string;
+  file_name: string;
+  stored_path: string;
+  sha256: string;
+  sha1: string;
+  size_bytes: number;
+  imported_at: string;
+  project_id: string | null;
+}
+
+export interface ApkValidateRequest {
+  artifact_id: string;
+}
+
+export interface ApkValidateResponse {
+  artifact_id: string;
+  valid: boolean;
+  zip_entries: number;
+  has_manifest: boolean;
+  has_dex: boolean;
+  dex_count: number;
+  suspicious_entries: string[];
+  error: string | null;
+}
+
+export interface ApkMetadataResponse {
+  artifact_id: string;
+  package_name: string | null;
+  version_name: string | null;
+  version_code: number | null;
+  min_sdk: number | null;
+  target_sdk: number | null;
+  application_label: string | null;
+  permissions: string[];
+  activities: ComponentEntry[];
+  services: ComponentEntry[];
+  receivers: ComponentEntry[];
+  providers: ComponentEntry[];
+  native_libraries: string[];
+  debuggable: boolean;
+  allow_backup: boolean;
+  uses_cleartext_traffic: boolean;
+  signing_info: string | null;
+}
+
+export interface ApkJadxDecompileRequest {
+  artifact_id: string;
+}
+
+export interface ApkJadxDecompileResponse {
+  artifact_id: string;
+  job_id: string;
+  status: string;
+  output_dir: string;
+  class_count: number;
+  started_at: string;
+}
+
+export interface JadxFileEntry {
+  path: string;
+  language: string;
+  size_bytes: number;
+}
+
+export interface ApkJadxListRequest {
+  artifact_id: string;
+  job_id: string;
+}
+
+export interface ApkJadxListResponse {
+  artifact_id: string;
+  job_id: string;
+  files: JadxFileEntry[];
+}
+
+export interface ApkJadxReadRequest {
+  artifact_id: string;
+  job_id: string;
+  file_path: string;
+}
+
+export interface ApkJadxReadResponse {
+  artifact_id: string;
+  job_id: string;
+  file_path: string;
+  content: string;
+  truncated: boolean;
+}
+
+export interface ApkApktoolDecodeRequest {
+  artifact_id: string;
+}
+
+export interface ApkApktoolDecodeResponse {
+  artifact_id: string;
+  job_id: string;
+  status: string;
+  output_dir: string;
+  started_at: string;
+}
+
+export interface ApktoolFileEntry {
+  path: string;
+  size_bytes: number;
+}
+
+export interface ApkApktoolListRequest {
+  artifact_id: string;
+  job_id: string;
+}
+
+export interface ApkApktoolListResponse {
+  artifact_id: string;
+  job_id: string;
+  files: ApktoolFileEntry[];
+}
+
+export interface ApkCompareRequest {
+  base_artifact_id: string;
+  target_artifact_id: string;
+}
+
+export interface ApkCompareResponse {
+  base_artifact_id: string;
+  target_artifact_id: string;
+  sha256_base: string;
+  sha256_target: string;
+  package_name_changed: boolean;
+  package_name_base: string | null;
+  package_name_target: string | null;
+  version_changed: boolean;
+  version_base: string | null;
+  version_target: string | null;
+  min_sdk_changed: boolean;
+  min_sdk_base: number | null;
+  min_sdk_target: number | null;
+  target_sdk_changed: boolean;
+  target_sdk_base: number | null;
+  target_sdk_target: number | null;
+  added_permissions: string[];
+  removed_permissions: string[];
+  added_activities: string[];
+  removed_activities: string[];
+  added_native_libs: string[];
+  removed_native_libs: string[];
+  debuggable_changed: boolean;
+  allow_backup_changed: boolean;
+  cleartext_changed: boolean;
+  dex_count_changed: boolean;
+  dex_count_base: number;
+  dex_count_target: number;
+}
+
+export interface ApkJobRecord {
+  job_id: string;
+  artifact_id: string;
+  job_type: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  output_dir: string | null;
+  error: string | null;
+  tool_version: string | null;
+}
+
+export interface ApkAnalysisGateway {
+  importApk(request: ApkImportRequest): Promise<ApkImportResponse>;
+  validateApk(request: ApkValidateRequest): Promise<ApkValidateResponse>;
+  extractMetadata(request: ApkValidateRequest): Promise<ApkMetadataResponse>;
+  jadxDecompile(request: ApkJadxDecompileRequest): Promise<ApkJadxDecompileResponse>;
+  jadxList(request: ApkJadxListRequest): Promise<ApkJadxListResponse>;
+  jadxRead(request: ApkJadxReadRequest): Promise<ApkJadxReadResponse>;
+  apktoolDecode(request: ApkApktoolDecodeRequest): Promise<ApkApktoolDecodeResponse>;
+  apktoolList(request: ApkApktoolListRequest): Promise<ApkApktoolListResponse>;
+  compareApks(request: ApkCompareRequest): Promise<ApkCompareResponse>;
+  listJobs(artifactId?: string): Promise<ApkJobRecord[]>;
+}

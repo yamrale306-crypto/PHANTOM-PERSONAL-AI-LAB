@@ -18,6 +18,24 @@ import type {
   AdbBridge,
   BridgeHealth,
   CloudAiStatusResponse,
+  ApkImportRequest,
+  ApkImportResponse,
+  ApkValidateRequest,
+  ApkValidateResponse,
+  ApkMetadataResponse,
+  ApkJadxDecompileRequest,
+  ApkJadxDecompileResponse,
+  ApkJadxListRequest,
+  ApkJadxListResponse,
+  ApkJadxReadRequest,
+  ApkJadxReadResponse,
+  ApkApktoolDecodeRequest,
+  ApkApktoolDecodeResponse,
+  ApkApktoolListRequest,
+  ApkApktoolListResponse,
+  ApkCompareRequest,
+  ApkCompareResponse,
+  ApkJobRecord,
   OperationScopeContext,
 } from './contracts';
 
@@ -578,6 +596,131 @@ export async function scrcpyStop(req: ScrcpyStopRequest): Promise<ScrcpyStopResp
  */
 export async function scrcpyListSessions(): Promise<ScrcpySessionInfo[]> {
   return invoke<ScrcpySessionInfo[]>('scrcpy_list_sessions');
+}
+
+/* ------------------------------------------------------------------ */
+/* APK analysis command wrappers                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * apk_import — import an APK artifact, compute SHA-256/SHA-1, store
+ * the original artifact in the app-data directory.
+ */
+export async function apkImport(
+  req: ApkImportRequest,
+): Promise<ApkImportResponse> {
+  return invoke<ApkImportResponse>(
+    'apk_import',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_validate — validate ZIP structure of an imported APK.
+ */
+export async function apkValidate(
+  req: ApkValidateRequest,
+): Promise<ApkValidateResponse> {
+  return invoke<ApkValidateResponse>(
+    'apk_validate',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_extract_metadata — use apktool to decode manifest and extract metadata.
+ */
+export async function apkExtractMetadata(
+  req: ApkValidateRequest,
+): Promise<ApkMetadataResponse> {
+  return invoke<ApkMetadataResponse>(
+    'apk_extract_metadata',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_jadx_decompile — run JADX decompilation on an imported APK.
+ */
+export async function apkJadxDecompile(
+  req: ApkJadxDecompileRequest,
+): Promise<ApkJadxDecompileResponse> {
+  return invoke<ApkJadxDecompileResponse>(
+    'apk_jadx_decompile',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_jadx_list — list decompiled source files from a JADX job.
+ */
+export async function apkJadxList(
+  req: ApkJadxListRequest,
+): Promise<ApkJadxListResponse> {
+  return invoke<ApkJadxListResponse>(
+    'apk_jadx_list',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_jadx_read — read a single decompiled source file.
+ */
+export async function apkJadxRead(
+  req: ApkJadxReadRequest,
+): Promise<ApkJadxReadResponse> {
+  return invoke<ApkJadxReadResponse>(
+    'apk_jadx_read',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_apktool_decode — run apktool resource decoding.
+ */
+export async function apkApktoolDecode(
+  req: ApkApktoolDecodeRequest,
+): Promise<ApkApktoolDecodeResponse> {
+  return invoke<ApkApktoolDecodeResponse>(
+    'apk_apktool_decode',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_apktool_list — list decoded files from an apktool job.
+ */
+export async function apkApktoolList(
+  req: ApkApktoolListRequest,
+): Promise<ApkApktoolListResponse> {
+  return invoke<ApkApktoolListResponse>(
+    'apk_apktool_list',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_compare — compare two imported APK artifacts.
+ */
+export async function apkCompare(
+  req: ApkCompareRequest,
+): Promise<ApkCompareResponse> {
+  return invoke<ApkCompareResponse>(
+    'apk_compare',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * apk_list_jobs — list analysis jobs for an artifact or all.
+ */
+export async function apkListJobs(
+  artifactId?: string,
+): Promise<ApkJobRecord[]> {
+  return invoke<ApkJobRecord[]>(
+    'apk_list_jobs',
+    { artifact_id: artifactId } as unknown as Record<string, unknown>,
+  );
 }
 
 /* ------------------------------------------------------------------ */

@@ -12,6 +12,10 @@ use crate::commands::{
         adb_logcat, adb_screenshot, adb_shell, adb_stop_app, adb_swipe, adb_tap,
         get_device_properties,
     },
+    apk::{
+        apk_compare, apk_extract_metadata, apk_import, apk_jadx_decompile, apk_jadx_list,
+        apk_jadx_read, apk_list_jobs, apk_validate, apk_apktool_decode, apk_apktool_list,
+    },
     backup::{create_backup, list_backups, verify_backup},
     host::{
         get_application_version, get_host_capabilities, get_host_status, get_native_runtime_info,
@@ -65,6 +69,17 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             scrcpy_start,
             scrcpy_stop,
             scrcpy_list_sessions,
+            // APK analysis
+            apk_import,
+            apk_validate,
+            apk_extract_metadata,
+            apk_jadx_decompile,
+            apk_jadx_list,
+            apk_jadx_read,
+            apk_apktool_decode,
+            apk_apktool_list,
+            apk_compare,
+            apk_list_jobs,
             // Memory commands
             create_memory_entry,
             get_memory_entry,
