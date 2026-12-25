@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/state/storeLogic.test.ts src/state/engineeringLogic.test.ts server/security.test.ts"
+    "test": "tsx --test src/state/storeLogic.test.ts src/state/engineeringLogic.test.ts server/security.test.ts server/toolExecutor.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

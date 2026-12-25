@@ -28,6 +28,7 @@ import {
   MemoryIsolationService,
 } from './memoryStore.ts';
 import { evaluateDelegationPolicy, type ExecutionMode } from './agentPolicy.ts';
+import { TOOL_REGISTRY, toNvidiaTools } from './toolRegistry.ts';
 import express from 'express';
 import type { Request, Response as ExpressResponse, NextFunction, RequestHandler } from 'express';
 import { fileURLToPath } from 'node:url';
@@ -68,6 +69,14 @@ export interface NvidiaCompletionInput {
   max_tokens?: number;
   stream?: boolean;
   tool_choice?: 'none' | 'required' | 'auto';
+  tools?: Array<{
+    type: 'function';
+    function: {
+      name: string;
+      description: string;
+      parameters: Record<string, unknown>;
+    };
+  }>;
 }
 
 export interface NvidiaCompletionResult {
@@ -82,6 +91,14 @@ export interface NvidiaCompletionResult {
     total_tokens?: number;
   };
   finish_reason?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: {
+      name: string;
+      arguments: string;
+    };
+  }>;
 }
 
 /**
@@ -233,6 +250,11 @@ export class NvidiaChatAdapter {
       throw new NvidiaUnsupportedCapabilityError(input.model, 'tool_calling');
     }
 
+    // If tools are requested but model doesn't support tool_calling, reject
+    if (input.tools && input.tools.length > 0 && !descriptor.capabilities.tool_calling) {
+      throw new NvidiaUnsupportedCapabilityError(input.model, 'tool_calling');
+    }
+
     const startedAt = Date.now();
 
     // Build messages array in OpenAI-compatible format
@@ -252,6 +274,12 @@ export class NvidiaChatAdapter {
     }
     if (input.max_tokens !== undefined) {
       requestBody.max_tokens = input.max_tokens;
+    }
+    if (input.tools && input.tools.length > 0) {
+      requestBody.tools = input.tools;
+    }
+    if (input.tool_choice !== undefined) {
+      requestBody.tool_choice = input.tool_choice;
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -333,7 +361,15 @@ export class NvidiaChatAdapter {
       model?: string;
       choices?: Array<{
         index?: number;
-        message?: { role?: string; content?: string };
+        message?: {
+          role?: string;
+          content?: string;
+          tool_calls?: Array<{
+            id?: string;
+            type?: string;
+            function?: { name?: string; arguments?: string };
+          }>;
+        };
         finish_reason?: string;
       }>;
       usage?: {
@@ -354,7 +390,21 @@ export class NvidiaChatAdapter {
 
     const choice = data.choices?.[0];
     const reply = choice?.message?.content?.trim();
-    if (!reply) {
+    const toolCalls = choice?.message?.tool_calls
+      ? choice.message.tool_calls.map((tc: unknown) => {
+          const t = tc as { id?: string; type?: string; function?: { name?: string; arguments?: string } };
+          return {
+            id: t.id ?? '',
+            type: 'function' as const,
+            function: {
+              name: t.function?.name ?? '',
+              arguments: t.function?.arguments ?? '',
+            },
+          };
+        })
+      : undefined;
+
+    if (!reply && !toolCalls) {
       throw new NvidiaApiError(
         'NVIDIA API returned an empty response.',
         502,
@@ -363,13 +413,14 @@ export class NvidiaChatAdapter {
     }
 
     return {
-      reply,
+      reply: reply ?? '',
       model: data.model ?? input.model,
       providerId: this.id,
       latencyMs: Date.now() - startedAt,
       timestamp: new Date().toISOString(),
       usage: data.usage,
       finish_reason: choice?.finish_reason,
+      tool_calls: toolCalls,
     };
   }
 }

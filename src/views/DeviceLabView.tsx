@@ -27,6 +27,13 @@ import {
   scrcpyStop,
   scrcpyListSessions,
   adbScreenshot,
+  adbTap,
+  adbSwipe,
+  adbInputText,
+  adbKeyEvent,
+  adbLaunchApp,
+  adbStopApp,
+  adbListPackages,
   isTauriAvailable,
   getDeviceProperties,
   adaptAdbDevices,
@@ -58,6 +65,10 @@ export function DeviceLabView() {
     pngBase64: string;
   }>>([]);
   const [scrcpySession, setScrcpySession] = useState<{ sessionId: string; serial: string; pid: number } | null>(null);
+  const [deviceProps, setDeviceProps] = useState<Array<{ key: string; value: string }>>([]);
+  const [installedPackages, setInstalledPackages] = useState<string[]>([]);
+  const [controlResult, setControlResult] = useState<{ tool: string; success: boolean; output: any; error?: string } | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
 
   // Add device form
   const [label, setLabel] = useState('');
@@ -196,6 +207,151 @@ export function DeviceLabView() {
       setMirrorError(msg);
     }
   }, [scrcpySession]);
+
+  const handleGetDeviceProperties = useCallback(async () => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      const keys = [
+        'ro.product.manufacturer', 'ro.product.model', 'ro.product.device',
+        'ro.build.version.release', 'ro.build.version.sdk', 'ro.product.cpu.abi',
+      ];
+      const result = await getDeviceProperties({ serial: selectedDevice.serial, keys });
+      setDeviceProps(result.properties);
+      notify(`Retrieved ${result.properties.length} device properties.`, 'success');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to read device properties.';
+      setMirrorError(msg);
+      notify(`Device properties failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
+
+  const handleListPackages = useCallback(async () => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      const result = await adbListPackages({ serial: selectedDevice.serial });
+      setInstalledPackages(result.packages);
+      notify(`Found ${result.packages.length} installed packages.`, 'success');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to list packages.';
+      setMirrorError(msg);
+      notify(`Package list failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
+
+  const handleTap = useCallback(async (x: number, y: number) => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      const result = await adbTap({ serial: selectedDevice.serial, x, y });
+      setControlResult({ tool: 'adb_tap', success: result.success, output: { x, y } });
+      setControlError(null);
+      notify(`Tap at (${x}, ${y}) ${result.success ? 'sent' : 'failed'}.`, result.success ? 'success' : 'warning');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Tap failed.';
+      setControlError(msg);
+      setControlResult(null);
+      notify(`Tap failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
+
+  const handleSwipe = useCallback(async (x1: number, y1: number, x2: number, y2: number) => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      const result = await adbSwipe({ serial: selectedDevice.serial, x1, y1, x2, y2 });
+      setControlResult({ tool: 'adb_swipe', success: result.success, output: { x1, y1, x2, y2 } });
+      setControlError(null);
+      notify(`Swipe sent ${result.success ? 'successfully' : 'failed'}.`, result.success ? 'success' : 'warning');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Swipe failed.';
+      setControlError(msg);
+      setControlResult(null);
+      notify(`Swipe failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
+
+  const handleInputText = useCallback(async (text: string) => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      const result = await adbInputText({ serial: selectedDevice.serial, text });
+      setControlResult({ tool: 'adb_input_text', success: result.success, output: { text } });
+      setControlError(null);
+      notify(`Text input ${result.success ? 'sent' : 'failed'}.`, result.success ? 'success' : 'warning');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Text input failed.';
+      setControlError(msg);
+      setControlResult(null);
+      notify(`Text input failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
+
+  const handleKeyEvent = useCallback(async (keycode: number) => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      const result = await adbKeyEvent({ serial: selectedDevice.serial, keycode });
+      const keyName = keycode === 3 ? 'HOME' : keycode === 4 ? 'BACK' : `keycode ${keycode}`;
+      setControlResult({ tool: 'adb_keyevent', success: result.success, output: { keycode, keyName } });
+      setControlError(null);
+      notify(`Key event ${keyName} ${result.success ? 'sent' : 'failed'}.`, result.success ? 'success' : 'warning');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Key event failed.';
+      setControlError(msg);
+      setControlResult(null);
+      notify(`Key event failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
+
+  const handleLaunchApp = useCallback(async (packageName: string) => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      const result = await adbLaunchApp({ serial: selectedDevice.serial, package: packageName });
+      setControlResult({ tool: 'adb_launch_app', success: result.success, output: { package: packageName } });
+      setControlError(null);
+      notify(`Launch ${packageName} ${result.success ? 'sent' : 'failed'}.`, result.success ? 'success' : 'warning');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Launch failed.';
+      setControlError(msg);
+      setControlResult(null);
+      notify(`Launch failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
+
+  const handleStopApp = useCallback(async (packageName: string) => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      const result = await adbStopApp({ serial: selectedDevice.serial, package: packageName });
+      setControlResult({ tool: 'adb_stop_app', success: result.success, output: { package: packageName } });
+      setControlError(null);
+      notify(`Stop ${packageName} ${result.success ? 'sent' : 'failed'}.`, result.success ? 'success' : 'warning');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Stop failed.';
+      setControlError(msg);
+      setControlResult(null);
+      notify(`Stop failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
 
   const handleCreateDevice = (e: React.FormEvent) => {
     e.preventDefault();
@@ -483,26 +639,192 @@ export function DeviceLabView() {
             </Panel>
 
             {selectedDevice && (
-              <Panel>
-                <PanelHeader title="Device Details" subtitle={selectedDevice.label} />
-                <dl className="divide-y divide-[#1F2330] text-xs">
-                  {[
-                    ['Manufacturer', selectedDevice.manufacturer],
-                    ['Model', selectedDevice.model],
-                    ['OS / API', `${selectedDevice.androidVersion} (API ${selectedDevice.sdkInt})`],
-                    ['ABI', selectedDevice.abi],
-                    ['Transport', selectedDevice.transport === 'wifi-tls' ? 'Wi-Fi TLS' : 'USB'],
-                    ['Endpoint', selectedDevice.endpoint],
-                    ['Bridge state', selectedDevice.connectionState],
-                  ].map(([k, v]) => (
-                    <div key={k} className="grid grid-cols-[110px_1fr] gap-2 px-5 py-2.5">
-                      <dt className="text-[#7F879E]">{k}</dt>
-                      <dd className="font-mono text-[#E8EAF2] break-all">{v}</dd>
+              <>
+                <Panel>
+                  <PanelHeader title="Device Details" subtitle={selectedDevice.label} />
+                  <dl className="divide-y divide-[#1F2330] text-xs">
+                    {[
+                      ['Manufacturer', selectedDevice.manufacturer],
+                      ['Model', selectedDevice.model],
+                      ['OS / API', `${selectedDevice.androidVersion} (API ${selectedDevice.sdkInt})`],
+                      ['ABI', selectedDevice.abi],
+                      ['Transport', selectedDevice.transport === 'wifi-tls' ? 'Wi-Fi TLS' : 'USB'],
+                      ['Endpoint', selectedDevice.endpoint],
+                      ['Bridge state', selectedDevice.connectionState],
+                    ].map(([k, v]) => (
+                      <div key={k} className="grid grid-cols-[110px_1fr] gap-2 px-5 py-2.5">
+                        <dt className="text-[#7F879E]">{k}</dt>
+                        <dd className="font-mono text-[#E8EAF2] break-all">{v}</dd>
+                      </div>
+                    ))}
+                    <div className="px-5 py-3 text-[#7F879E] leading-relaxed">{selectedDevice.notes}</div>
+                  </dl>
+                </Panel>
+
+                <Panel>
+                  <PanelHeader
+                    title="Device Properties"
+                    subtitle="Live properties from ADB getprop"
+                    action={
+                      <SecondaryButton onClick={() => void handleGetDeviceProperties()}>
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        Refresh
+                      </SecondaryButton>
+                    }
+                  />
+                  {deviceProps.length > 0 ? (
+                    <div className="divide-y divide-[#1F2330]">
+                      {deviceProps.map((prop) => (
+                        <div key={prop.key} className="grid grid-cols-[140px_1fr] gap-2 px-5 py-2.5">
+                          <dt className="text-[#7F879E] font-mono text-[10px]">{prop.key}</dt>
+                          <dd className="font-mono text-[10px] text-[#E8EAF2] break-all">{prop.value}</dd>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                  <div className="px-5 py-3 text-[#7F879E] leading-relaxed">{selectedDevice.notes}</div>
-                </dl>
-              </Panel>
+                  ) : (
+                    <p className="px-5 py-4 text-xs text-[#7F879E] text-center">
+                      No properties retrieved yet. Click Refresh to read from device.
+                    </p>
+                  )}
+                </Panel>
+
+                <Panel>
+                  <PanelHeader title="Installed Packages" subtitle="From `pm list packages`" />
+                  <div className="px-5 py-3">
+                    {installedPackages.length > 0 ? (
+                      <div className="max-h-48 overflow-y-auto divide-y divide-[#1F2330]">
+                        {installedPackages.map((pkg) => (
+                          <div key={pkg} className="flex justify-between gap-4 px-2 py-2">
+                            <span className="font-mono text-[10px] text-[#E8EAF2]">{pkg}</span>
+                            <div className="flex items-center gap-2">
+                              <SecondaryButton
+                                onClick={() => void handleStopApp(pkg)}
+                                disabled={!isTauriAvailable()}
+                              >
+                                Stop
+                              </SecondaryButton>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[#7F879E] text-center">
+                        No packages retrieved yet. Add packages below.
+                      </p>
+                    )}
+                    <div className="mt-4 flex items-center gap-2">
+                      <input
+                        id="pkg-input"
+                        type="text"
+                        placeholder="Package name (e.g., com.example.app)"
+                        className="flex-1 rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2]"
+                      />
+                      <SecondaryButton
+                        onClick={() => {
+                          const inputEl = document.getElementById('pkg-input');
+                          const input = inputEl as HTMLInputElement | null;
+                          const pkg = input?.value.trim();
+                          if (pkg && input) {
+                            void handleLaunchApp(pkg);
+                            input.value = '';
+                          }
+                        }}
+                        disabled={!isTauriAvailable()}
+                      >
+                        Launch
+                      </SecondaryButton>
+                    </div>
+                  </div>
+                </Panel>
+
+                <Panel>
+                  <PanelHeader title="Interactive Controls" subtitle="Validated ADB operations on the selected device" />
+                  <div className="p-4 space-y-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => void handleTap(100, 100)}
+                        disabled={!isTauriAvailable()}
+                        className="rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] hover:bg-[#1E2230] disabled:opacity-50"
+                      >
+                        Tap (100,100)
+                      </button>
+                      <button
+                        onClick={() => void handleTap(360, 640)}
+                        disabled={!isTauriAvailable()}
+                        className="rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] hover:bg-[#1E2230] disabled:opacity-50"
+                      >
+                        Tap Center
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => void handleSwipe(360, 640, 360, 300)}
+                        disabled={!isTauriAvailable()}
+                        className="rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] hover:bg-[#1E2230] disabled:opacity-50"
+                      >
+                        Swipe Up
+                      </button>
+                      <button
+                        onClick={() => void handleSwipe(360, 300, 360, 640)}
+                        disabled={!isTauriAvailable()}
+                        className="rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] hover:bg-[#1E2230] disabled:opacity-50"
+                      >
+                        Swipe Down
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="text-input"
+                        type="text"
+                        placeholder="Text to type"
+                        className="flex-1 rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2]"
+                      />
+                      <SecondaryButton
+                        onClick={() => {
+                          const inputEl = document.getElementById('text-input');
+                          const input = inputEl as HTMLInputElement | null;
+                          const text = input?.value.trim();
+                          if (text && input) {
+                            void handleInputText(text);
+                            input.value = '';
+                          }
+                        }}
+                        disabled={!isTauriAvailable()}
+                      >
+                        Input Text
+                      </SecondaryButton>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => void handleKeyEvent(3)}
+                        disabled={!isTauriAvailable()}
+                        className="rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] hover:bg-[#1E2230] disabled:opacity-50"
+                      >
+                        HOME
+                      </button>
+                      <button
+                        onClick={() => void handleKeyEvent(4)}
+                        disabled={!isTauriAvailable()}
+                        className="rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] hover:bg-[#1E2230] disabled:opacity-50"
+                      >
+                        BACK
+                      </button>
+                    </div>
+                    {controlError && (
+                      <p className="text-xs text-[#D9534F]">{controlError}</p>
+                    )}
+                    {controlResult && (
+                      <div className="rounded-md border border-[#2EB872]/40 bg-[#2EB872]/10 px-3 py-2 text-xs">
+                        <p className="text-[#2EB872] font-medium">{controlResult.tool}</p>
+                        <p className="text-[#E8EAF2] text-[10px] mt-1">
+                          {controlResult.success ? 'SUCCESS' : 'FAILED'}{' · '}
+                          {JSON.stringify(controlResult.output).slice(0, 100)}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </Panel>
+              </>
             )}
           </div>
         </div>

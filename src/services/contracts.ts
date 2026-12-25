@@ -181,6 +181,15 @@ export interface NvidiaCompletionInput {
   temperature?: number;
   max_tokens?: number;
   stream?: boolean;
+  tool_choice?: 'none' | 'required' | 'auto';
+  tools?: Array<{
+    type: 'function';
+    function: {
+      name: string;
+      description: string;
+      parameters: Record<string, unknown>;
+    };
+  }>;
 }
 
 export interface NvidiaCompletionResult {
@@ -195,6 +204,14 @@ export interface NvidiaCompletionResult {
     total_tokens?: number;
   };
   finish_reason?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: {
+      name: string;
+      arguments: string;
+    };
+  }>;
 }
 
 export interface NvidiaTestConnectionResult {
@@ -212,6 +229,79 @@ export interface NvidiaTestConnectionResult {
 export interface AgentRoleRouting {
   role: string;
   model: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tool-calling contracts                                             */
+/* ------------------------------------------------------------------ */
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  requiredPermission: string;
+  riskLevel: 'Low' | 'Medium' | 'High';
+  requiresApproval: boolean;
+  handler: string;
+}
+
+export interface ToolExecutionRequest {
+  toolName: string;
+  arguments: Record<string, unknown>;
+  projectId: string;
+  deviceSerial?: string;
+  operatorId: string;
+  correlationId?: string;
+}
+
+export interface ToolExecutionResult {
+  toolName: string;
+  arguments: Record<string, unknown>;
+  success: boolean;
+  output: Record<string, unknown>;
+  error?: string;
+  latencyMs: number;
+  timestamp: string;
+  correlationId: string;
+}
+
+export interface ToolPermissionDecision {
+  allowed: boolean;
+  requiresApproval: boolean;
+  code: 'ALLOWED' | 'APPROVAL_REQUIRED' | 'PERMISSION_DENIED' | 'TOOL_UNKNOWN';
+  reason: string;
+}
+
+export interface ToolInvokeOutcome {
+  decision: ToolPermissionDecision;
+  validation?: { valid: boolean; errors: string[] };
+  result?: ToolExecutionResult;
+  approvalRequired: boolean;
+}
+
+export interface ToolApprovalRequest {
+  id: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  projectId: string;
+  deviceSerial?: string;
+  operatorId: string;
+  riskLevel: 'Low' | 'Medium' | 'High';
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  requestedAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+}
+
+export interface ToolExecutionEvidence {
+  id: string;
+  projectId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  result: ToolExecutionResult;
+  correlationId: string;
+  storedAt: string;
 }
 
 export interface AssistantRequestPayload {

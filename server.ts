@@ -14,6 +14,21 @@ import {
   type NvidiaPhantomAppOptions,
 } from './server/nvidiaGateway.ts';
 import {
+  TOOL_REGISTRY,
+  findTool,
+  listToolNames,
+  toNvidiaTools,
+} from './server/toolRegistry.ts';
+import {
+  invokeTool,
+  type ToolInvokeOutcome,
+} from './server/toolExecutor.ts';
+import type {
+  ToolExecutionRequest,
+  ToolApprovalRequest,
+  ToolExecutionResult,
+} from './server/toolTypes.ts';
+import {
   FixedWindowRateLimiter,
   buildServerSecurityConfig,
   createApiAuthGuard,
@@ -73,6 +88,66 @@ function parseCallerContext(req: Request): MemoryCallerContext {
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Tool approval store (in-memory)                                    */
+/* ------------------------------------------------------------------ */
+
+const toolApprovals = new Map<string, ToolApprovalRequest>();
+
+function createToolApproval(
+  toolName: string,
+  args: Record<string, unknown>,
+  projectId: string,
+  deviceSerial: string | undefined,
+  operatorId: string,
+  riskLevel: 'Low' | 'Medium' | 'High',
+  reason: string,
+): ToolApprovalRequest {
+  const id = `appr-tool-${crypto.randomUUID()}`;
+  const approval: ToolApprovalRequest = {
+    id,
+    toolName,
+    arguments: args,
+    projectId,
+    deviceSerial,
+    operatorId,
+    riskLevel,
+    reason,
+    status: 'Pending',
+    requestedAt: new Date().toISOString(),
+  };
+  toolApprovals.set(id, approval);
+  return approval;
+}
+
+function getToolApproval(id: string): ToolApprovalRequest | undefined {
+  return toolApprovals.get(id);
+}
+
+function decideToolApproval(
+  id: string,
+  decision: 'Approved' | 'Rejected',
+  decidedBy: string,
+): ToolApprovalRequest | undefined {
+  const existing = toolApprovals.get(id);
+  if (!existing || existing.status !== 'Pending') return undefined;
+  const next: ToolApprovalRequest = {
+    ...existing,
+    status: decision,
+    decidedAt: new Date().toISOString(),
+    decidedBy,
+  };
+  toolApprovals.set(id, next);
+  return next;
+}
+
+function listToolApprovals(): ToolApprovalRequest[] {
+  return [...toolApprovals.values()];
+}
+
+/* ------------------------------------------------------------------ */
+/* NVIDIA assistant endpoint with tool-calling support                */
+/* ------------------------------------------------------------------ */
 export function createPhantomApp(options: PhantomAppOptions = {}): {
   app: express.Express;
   securityConfig: ServerSecurityConfig;
@@ -202,6 +277,10 @@ export function createPhantomApp(options: PhantomAppOptions = {}): {
     const { message, model, agentName, projectContext, systemInstruction: customRole, history } =
       validated.value;
 
+    // Extract tool definitions from request body (validated separately)
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const requestedTools = Array.isArray(body.tools) ? body.tools : [];
+
     const systemInstructionParts = [
       `You are ${agentName}, operating inside PHANTOM (Think. Plan. Execute. Verify.), a private AI Engineering, Reverse Engineering, Automation, and Cybersecurity Lab.`,
       'Respond concisely, technically, and accurately. Never claim to have executed native Fedora tools (ADB, scrcpy, JADX, Apktool, MobSF, Frida) unless real output was provided in the prompt.',
@@ -227,15 +306,177 @@ export function createPhantomApp(options: PhantomAppOptions = {}): {
       messages.push({ role: 'user', content: message });
     }
 
+    // Build NVIDIA-compatible tools from the Phantom tool registry
+    const nvidiaTools = toNvidiaTools();
+    const toolResults: Array<{ toolCallId: string; content: string }> = [];
+    let toolExecutionRequired = false;
+    let toolApprovalRequired = false;
+    let pendingApprovalId: string | undefined;
+
     try {
+      // First call: ask NVIDIA if it wants to use any tools
       const result = await nvidiaGateway.complete({
         model,
         messages,
         temperature: 0.7,
         max_tokens: 4000,
         stream: false,
+        tools: requestedTools.length > 0 ? requestedTools : nvidiaTools,
+        tool_choice: requestedTools.length > 0 ? 'auto' : undefined,
       });
 
+      // If NVIDIA requested tool calls, execute them through the pipeline
+      if (result.tool_calls && result.tool_calls.length > 0) {
+        toolExecutionRequired = true;
+
+        for (const toolCall of result.tool_calls) {
+          const tool = findTool(toolCall.function.name);
+          if (!tool) {
+            toolResults.push({
+              toolCallId: toolCall.id,
+              content: JSON.stringify({ error: `Unknown tool: ${toolCall.function.name}` }),
+            });
+            continue;
+          }
+
+          let args: Record<string, unknown>;
+          try {
+            args = JSON.parse(toolCall.function.arguments);
+          } catch {
+            toolResults.push({
+              toolCallId: toolCall.id,
+              content: JSON.stringify({ error: 'Invalid tool arguments JSON' }),
+            });
+            continue;
+          }
+
+          const request: ToolExecutionRequest = {
+            toolName: toolCall.function.name,
+            arguments: args as Record<string, unknown>,
+            projectId: (body.projectId as string) ?? 'default',
+            deviceSerial: (body.deviceSerial as string | undefined),
+            operatorId: 'local-operator',
+            correlationId: toolCall.id,
+          };
+
+          const authorizedDevices: string[] = [];
+          const authorizedProjects: string[] = [request.projectId];
+
+          const outcome: ToolInvokeOutcome = invokeTool(request, authorizedDevices, authorizedProjects);
+
+          if (!outcome.decision.allowed) {
+            toolResults.push({
+              toolCallId: toolCall.id,
+              content: JSON.stringify({ error: outcome.decision.reason, code: outcome.decision.code }),
+            });
+            continue;
+          }
+
+          if (outcome.approvalRequired || outcome.decision.requiresApproval) {
+            toolApprovalRequired = true;
+            const toolDef = findTool(toolCall.function.name)!;
+            const approval = createToolApproval(
+              toolCall.function.name,
+              args,
+              request.projectId,
+              request.deviceSerial,
+              request.operatorId,
+              toolDef.riskLevel,
+              outcome.decision.reason,
+            );
+            pendingApprovalId = approval.id;
+            toolResults.push({
+              toolCallId: toolCall.id,
+              content: JSON.stringify({
+                error: 'Approval required',
+                code: 'APPROVAL_REQUIRED',
+                approvalId: approval.id,
+                reason: outcome.decision.reason,
+              }),
+            });
+            continue;
+          }
+
+          if (outcome.result) {
+            toolResults.push({
+              toolCallId: toolCall.id,
+              content: JSON.stringify(outcome.result.output),
+            });
+          }
+        }
+
+        // If we have tool results, send them back to NVIDIA for a final response
+        if (toolResults.length > 0 && !toolApprovalRequired) {
+          const toolMessages: Array<{ role: 'tool'; tool_call_id: string; content: string }> = toolResults.map((tr) => ({
+            role: 'tool',
+            tool_call_id: tr.toolCallId,
+            content: tr.content,
+          }));
+
+          // Append assistant message with tool_calls, then tool results
+          messages.push({
+            role: 'assistant',
+            content: '',
+          } as any);
+
+          // Actually, we need to reconstruct: add assistant message with tool_calls, then tool messages
+          // Let me redo this more carefully
+          const finalMessages: Array<{ role: string; content: string; tool_calls?: any[] }> = [
+            { role: 'system', content: systemInstruction },
+            ...messages.slice(1).map((m) => ({ role: m.role, content: m.content })),
+            {
+              role: 'assistant',
+              content: result.reply,
+              tool_calls: result.tool_calls.map((tc) => ({
+                id: tc.id,
+                type: 'function',
+                function: { name: tc.function.name, arguments: tc.function.arguments },
+              })),
+            },
+            ...toolResults.map((tr) => ({
+              role: 'tool',
+              tool_call_id: tr.toolCallId,
+              content: tr.content,
+            })),
+          ];
+
+          const finalResult = await nvidiaGateway.complete({
+            model,
+            messages: finalMessages as any,
+            temperature: 0.7,
+            max_tokens: 4000,
+            stream: false,
+          });
+
+          res.json({
+            reply: finalResult.reply,
+            model: finalResult.model,
+            providerId: finalResult.providerId,
+            latencyMs: result.latencyMs + finalResult.latencyMs,
+            timestamp: finalResult.timestamp,
+            usage: finalResult.usage,
+            tool_calls_executed: toolResults.length,
+            tool_results: toolResults,
+          });
+          return;
+        }
+
+        // Approval required - return pending approval
+        res.status(202).json({
+          reply: result.reply,
+          model: result.model,
+          providerId: result.providerId,
+          latencyMs: result.latencyMs,
+          timestamp: result.timestamp,
+          tool_calls: result.tool_calls,
+          approval_required: true,
+          approval_id: pendingApprovalId,
+          message: 'Tool execution requires operator approval. Use POST /api/nvidia/approve-tool/:id to approve.',
+        });
+        return;
+      }
+
+      // No tool calls - return normal response
       res.json({
         reply: result.reply,
         model: result.model,
@@ -347,6 +588,136 @@ export function createPhantomApp(options: PhantomAppOptions = {}): {
       model: NVIDIA_PRIMARY_MODEL,
     }));
     res.json({ routing });
+  });
+
+  // NVIDIA tool catalogue endpoint.
+  app.get('/api/nvidia/tools', authGuard, (_req, res) => {
+    const tools = TOOL_REGISTRY.map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      requiredPermission: t.requiredPermission,
+      riskLevel: t.riskLevel,
+      requiresApproval: t.requiresApproval,
+      handler: t.handler,
+    }));
+    res.json({ tools });
+  });
+
+  // Execute a tool through the validation + permission + execution pipeline.
+  // Returns either an execution result or an approval requirement.
+  app.post('/api/nvidia/execute-tool', authGuard, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const toolName = typeof body.toolName === 'string' ? body.toolName : '';
+    const args = (typeof body.arguments === 'object' && body.arguments !== null
+      ? body.arguments
+      : {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+    const deviceSerial = typeof body.deviceSerial === 'string' ? body.deviceSerial : undefined;
+    const operatorId = typeof body.operatorId === 'string' ? body.operatorId : 'local-operator';
+
+    if (!toolName) {
+      res.status(400).json({ error: 'toolName is required.', code: 'INVALID_REQUEST' });
+      return;
+    }
+    if (!projectId) {
+      res.status(400).json({ error: 'projectId is required.', code: 'INVALID_REQUEST' });
+      return;
+    }
+
+    const tool = findTool(toolName);
+    if (!tool) {
+      res.status(400).json({ error: `Unknown tool: ${toolName}.`, code: 'TOOL_UNKNOWN' });
+      return;
+    }
+
+    const request: ToolExecutionRequest = {
+      toolName,
+      arguments: args,
+      projectId,
+      deviceSerial,
+      operatorId,
+      correlationId: `tool-${crypto.randomUUID()}`,
+    };
+
+    // Authorized devices come from ADB discovery; for now, all discovered devices are authorized.
+    // Authorized projects come from workspace state; for now, any valid projectId is accepted.
+    const authorizedDevices: string[] = [];
+    const authorizedProjects: string[] = [projectId];
+
+    const outcome: ToolInvokeOutcome = invokeTool(request, authorizedDevices, authorizedProjects);
+
+    if (!outcome.decision.allowed) {
+      res.status(403).json({
+        decision: outcome.decision,
+        validation: outcome.validation,
+        approvalRequired: false,
+      });
+      return;
+    }
+
+    if (outcome.approvalRequired || outcome.decision.requiresApproval) {
+      const toolDef = findTool(toolName)!;
+      const approval = createToolApproval(
+        toolName,
+        args,
+        projectId,
+        deviceSerial,
+        operatorId,
+        toolDef.riskLevel,
+        outcome.decision.reason,
+      );
+      res.status(202).json({
+        decision: outcome.decision,
+        validation: outcome.validation,
+        approvalRequired: true,
+        approvalId: approval.id,
+        approval: {
+          id: approval.id,
+          toolName: approval.toolName,
+          riskLevel: approval.riskLevel,
+          reason: approval.reason,
+          status: approval.status,
+          requestedAt: approval.requestedAt,
+        },
+      });
+      return;
+    }
+
+    res.json({
+      decision: outcome.decision,
+      validation: outcome.validation,
+      result: outcome.result,
+      approvalRequired: false,
+    });
+  });
+
+  // Approve or reject a pending tool execution.
+  app.post('/api/nvidia/approve-tool/:id', authGuard, (req, res) => {
+    const id = req.params.id;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const decision = body.decision === 'Approved' || body.decision === 'Rejected'
+      ? (body.decision as 'Approved' | 'Rejected')
+      : null;
+    const decidedBy = typeof body.decidedBy === 'string' ? body.decidedBy : 'local-operator';
+
+    if (!decision) {
+      res.status(400).json({ error: 'decision must be "Approved" or "Rejected".', code: 'INVALID_REQUEST' });
+      return;
+    }
+
+    const updated = decideToolApproval(id, decision, decidedBy);
+    if (!updated) {
+      res.status(404).json({ error: 'Tool approval not found or already decided.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    res.json({ approval: updated });
+  });
+
+  // List all tool approval requests.
+  app.get('/api/nvidia/approvals', authGuard, (_req, res) => {
+    res.json({ approvals: listToolApprovals() });
   });
 
   // Orchestrator capability and policy verification endpoint (never fakes autonomous execution).
