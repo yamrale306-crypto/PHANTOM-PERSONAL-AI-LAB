@@ -85,6 +85,7 @@ export function DeviceLabView() {
   const [maxFps, setMaxFps] = useState('60');
   const [bitrateMbps, setBitrateMbps] = useState('8');
   const [stayAwake, setStayAwake] = useState(true);
+  const [controlEnabled, setControlEnabled] = useState(false);
   const [mirrorError, setMirrorError] = useState<string | null>(null);
 
   // Logcat filters
@@ -138,6 +139,7 @@ export function DeviceLabView() {
           max_fps: Number(maxFps) || 60,
           bit_rate_mbps: Number(bitrateMbps) || 8,
           stay_awake: true,
+          control: controlEnabled,
         });
         setScrcpySession({ sessionId: session.session_id, serial: session.serial, pid: session.pid });
         notify(`scrcpy mirroring started for ${selectedDevice.label} (session ${session.session_id}).`, 'success');
@@ -909,6 +911,15 @@ export function DeviceLabView() {
                   className="accent-[#7C6EF2]"
                 />
                 Keep screen awake during USB sessions
+              </label>
+              <label className="flex items-center gap-2 text-[#A4ABBF] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={controlEnabled}
+                  onChange={(e) => setControlEnabled(e.target.checked)}
+                  className="accent-[#7C6EF2]"
+                />
+                Interactive control (enable ADB input)
               </label>
               {scrcpySession ? (
                 <PrimaryButton className="w-full" onClick={() => void handleStopScrcpy()}>

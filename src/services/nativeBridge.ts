@@ -374,6 +374,7 @@ export interface ScrcpyStartRequest {
   max_fps?: number;
   bit_rate_mbps?: number;
   stay_awake?: boolean;
+  control?: boolean;
 }
 
 export interface ScrcpyStartResponse {

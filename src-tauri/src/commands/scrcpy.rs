@@ -20,6 +20,7 @@ pub struct ScrcpyStartRequest {
     pub max_fps: Option<u32>,
     pub bit_rate_mbps: Option<u32>,
     pub stay_awake: Option<bool>,
+    pub control: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,7 +110,10 @@ pub async fn scrcpy_start(
     if req.stay_awake.unwrap_or(false) {
         owned_args.push("--stay-awake".to_string());
     }
-    owned_args.push("--no-control".to_string());
+    // Only add --no-control when interactive control is NOT requested
+    if !req.control.unwrap_or(false) {
+        owned_args.push("--no-control".to_string());
+    }
 
     let arg_refs: Vec<&str> = owned_args.iter().map(|s| s.as_str()).collect();
 
