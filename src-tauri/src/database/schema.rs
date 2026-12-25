@@ -5,7 +5,7 @@ use rusqlite::Connection;
 /**
  * Current schema version. Increment on every breaking schema change.
  */
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /**
  * All DDL statements for the initial schema, in dependency order.
@@ -114,6 +114,33 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         error TEXT,
         tool_version TEXT
     );"#,
+    // Automation executions — persistent records of workflow runs
+    r#"CREATE TABLE IF NOT EXISTS automation_executions (
+        execution_id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        device_serial TEXT,
+        project_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        error TEXT
+    );"#,
+    // Automation execution steps — step-level records within an execution
+    r#"CREATE TABLE IF NOT EXISTS automation_execution_steps (
+        step_id TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL,
+        step_index INTEGER NOT NULL,
+        node_id TEXT NOT NULL,
+        node_label TEXT NOT NULL,
+        node_kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        tool_name TEXT,
+        tool_output TEXT,
+        tool_error TEXT,
+        FOREIGN KEY (execution_id) REFERENCES automation_executions(execution_id)
+    );"#,
 ];
 
 /**
@@ -130,6 +157,10 @@ const INDEX_STATEMENTS: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS idx_apk_artifacts_sha256 ON apk_artifacts(sha256);"#,
     r#"CREATE INDEX IF NOT EXISTS idx_apk_analysis_jobs_artifact ON apk_analysis_jobs(artifact_id);"#,
     r#"CREATE INDEX IF NOT EXISTS idx_apk_analysis_jobs_status ON apk_analysis_jobs(status);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_automation_executions_workflow ON automation_executions(workflow_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_automation_executions_project ON automation_executions(project_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_automation_executions_status ON automation_executions(status);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_automation_execution_steps_execution ON automation_execution_steps(execution_id);"#,
 ];
 
 /**
@@ -219,6 +250,8 @@ mod tests {
             "backups",
             "apk_artifacts",
             "apk_analysis_jobs",
+            "automation_executions",
+            "automation_execution_steps",
         ] {
             let count: u32 = conn
                 .query_row(
