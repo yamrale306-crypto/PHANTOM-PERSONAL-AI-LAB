@@ -321,11 +321,11 @@ Integration evidence recorded in §2 (APK), §3 (automation), §4 (scrcpy), §5 
 ## 10. Git and delivery
 
 - Baseline checkpoint: commit `19eb37d` (before implementation changes).
-- Implementation committed: see final commit below.
+- Implementation commit: `9bc5784` — "RELEASE VERIFICATION & HARDENING v1".
 - No secrets or temporary APK files committed (test fixtures kept under `/tmp/opencode`, outside the repo).
 - `.env` and credential files ignored (`.env*` in `.gitignore`).
 - Working tree clean after commit.
 - **Not pushed** to GitHub (operator approval required).
 - Repository visibility unchanged.
 
-**Final commit:** recorded at the end of this milestone's work (all changes above committed with a descriptive message; tree clean).
+**Final commit:** `9bc5784` — all changes above committed with a descriptive message; tree clean.
