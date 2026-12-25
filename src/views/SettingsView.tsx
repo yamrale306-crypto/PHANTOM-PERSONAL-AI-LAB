@@ -7,10 +7,27 @@ import {
   PanelHeader,
   PrimaryButton,
   SecondaryButton,
+  StatusText,
 } from '../components/ui';
+import type {
+  AdbDiscoveryResult,
+  HostCapabilities,
+  HostStatus,
+} from '../services/nativeBridge';
 
 export function SettingsView() {
-  const { state, updateSettings, resetDemoWorkspace } = useWorkspace();
+  const {
+    state,
+    cloudStatus,
+    updateSettings,
+    resetDemoWorkspace,
+    phantomRuntime,
+    hostStatus,
+    hostCapabilities,
+    adbDiscovery,
+    refreshNativeStatus,
+    nativeStatusLoading,
+  } = useWorkspace();
   const [operatorName, setOperatorName] = useState(state.settings.operatorName);
   const [hostLabel, setHostLabel] = useState(state.settings.hostLabel);
   const [androidTarget, setAndroidTarget] = useState(state.settings.androidCompanionTarget);
@@ -182,6 +199,241 @@ export function SettingsView() {
                 </SecondaryButton>
               )}
             </div>
+          </div>
+        </Panel>
+
+        {/* Native runtime & database panels */}
+        <Panel className="xl:col-span-7">
+          <PanelHeader
+            title="Desktop Runtime"
+            subtitle="Tauri 2 native shell status and cloud AI configuration"
+          />
+          <div className="p-5 space-y-4 text-xs">
+            <div className="border border-[#1F2330] rounded-lg p-4">
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Runtime host</span>
+                <span className="font-mono text-[#E8EAF2]">
+                  {phantomRuntime?.host === 'tauri-fedora' ? 'tauri-fedora (native)' : 'browser-sandbox (preview)'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Application version</span>
+                <span className="font-mono text-[#E8EAF2]">0.1.0</span>
+              </div>
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Cloud AI provider</span>
+                <span className="font-mono text-[#E8EAF2]">Google Gemini (server-side)</span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-[#7F879E]">Cloud AI configured</span>
+                <StatusText
+                  tone={
+                    cloudStatus?.cloudAiConfigured ? 'success' : 'warning'
+                  }
+                  label={
+                    cloudStatus?.cloudAiConfigured ? 'Configured' : 'Not configured'
+                  }
+                />
+              </div>
+            </div>
+            {nativeStatusLoading && (
+              <p className="text-xs text-[#7F879E] italic">Loading native host status…</p>
+            )}
+            {!nativeStatusLoading && phantomRuntime?.host === 'tauri-fedora' && hostStatus && (
+              <div className="border border-[#1F2330] rounded-lg p-4">
+                <p className="text-[10px] uppercase tracking-wider text-[#636B82] mb-2">
+                  Host system
+                </p>
+                <div className="grid grid-cols-2 gap-4 text-xs">
+                  <div>
+                    <span className="text-[#7F879E] block">OS</span>
+                    <span className="text-[#E8EAF2] font-mono">{hostStatus.os}</span>
+                  </div>
+                  <div>
+                    <span className="text-[#7F879E] block">Version</span>
+                    <span className="text-[#E8EAF2] font-mono">{hostStatus.os_version}</span>
+                  </div>
+                  <div>
+                    <span className="text-[#7F879E] block">Arch</span>
+                    <span className="text-[#E8EAF2] font-mono">{hostStatus.arch}</span>
+                  </div>
+                  <div>
+                    <span className="text-[#7F879E] block">Hostname</span>
+                    <span className="text-[#E8EAF2] font-mono">{hostStatus.hostname}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </Panel>
+
+        <Panel className="xl:col-span-5">
+          <PanelHeader
+            title="Native Host & ADB"
+            subtitle="Fedora-native engineering tool health and Android device discovery"
+          />
+          <div className="p-5 space-y-4 text-xs">
+            <div className="border border-[#1F2330] rounded-lg p-4">
+              {nativeStatusLoading ? (
+                <p className="text-[#7F879E] italic">Loading native host status…</p>
+              ) : phantomRuntime?.host !== 'tauri-fedora' ? (
+                <p className="text-[#7F879E]">
+                  Native host not active in browser preview. Open the Tauri 2 desktop app for live
+                  ADB, tool health, and device discovery.
+                </p>
+              ) : hostCapabilities ? (
+                <>
+                  <div className="space-y-2">
+                    {[
+                      { id: 'adb', label: 'ADB', available: hostCapabilities.adb },
+                      { id: 'scrcpy', label: 'scrcpy', available: hostCapabilities.scrcpy },
+                      { id: 'java', label: 'Java', available: hostCapabilities.java },
+                      { id: 'jadx', label: 'JADX', available: hostCapabilities.jadx },
+                      { id: 'apktool', label: 'Apktool', available: hostCapabilities.apktool },
+                      { id: 'frida', label: 'Frida', available: hostCapabilities.frida },
+                    ].map((tool) => (
+                      <div
+                        key={tool.id}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <span className="text-[#A4ABBF]">{tool.label}</span>
+                        <StatusText
+                          tone={tool.available ? 'success' : 'danger'}
+                          label={tool.available ? 'Available' : 'Not installed'}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  {adbDiscovery && (
+                    <div className="mt-4 border-t border-[#1F2330] pt-3">
+                      <p className="text-[10px] uppercase tracking-wider text-[#636B82] mb-2">
+                        ADB discovery
+                      </p>
+                      <p className="text-[#7F879E] text-[10px] mb-1">
+                        {adbDiscovery.adb_installed ? `v${adbDiscovery.adb_version}` : 'Not installed'}
+                      </p>
+                      <p className="text-[#7F879E] text-[10px]">
+                        {adbDiscovery.devices.length} device record{adbDiscovery.devices.length === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-[#7F879E] italic">Host capabilities unavailable.</p>
+              )}
+            </div>
+            <div className="flex justify-end pt-2">
+              <SecondaryButton
+                onClick={() => void refreshNativeStatus()}
+                disabled={nativeStatusLoading}
+              >
+                {nativeStatusLoading ? 'Loading…' : 'Refresh native host'}
+              </SecondaryButton>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel className="xl:col-span-6">
+          <PanelHeader
+            title="Database"
+            subtitle="SQLite persistent memory (WAL, foreign keys, schema migrations)"
+          />
+          <div className="p-5 space-y-4 text-xs">
+            <div className="border border-[#1F2330] rounded-lg p-4">
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Backend</span>
+                <span className="font-mono text-[#E8EAF2]">
+                  {phantomRuntime?.host === 'tauri-fedora' ? 'SQLite (native)' : 'Browser localStorage (preview)'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Journal mode</span>
+                <span className="font-mono text-[#E8EAF2]">WAL</span>
+              </div>
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Foreign keys</span>
+                <span className="font-mono text-[#E8EAF2]">Enforced</span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-[#7F879E]">Schema version</span>
+                <span className="font-mono text-[#E8EAF2]">1</span>
+              </div>
+            </div>
+            <p className="text-[#7F879E] leading-relaxed">
+              Memory scopes are enforced on the backend: global, project, agent, application (APK),
+              and session. Cross-project and cross-agent access is blocked without an explicit grant.
+            </p>
+          </div>
+        </Panel>
+
+        <Panel className="xl:col-span-6">
+          <PanelHeader
+            title="Data Migration"
+            subtitle="Migrate legacy browser storage (phantom_workspace_v1) into SQLite"
+          />
+          <div className="p-5 space-y-4 text-xs">
+            <div className="border border-[#1F2330] rounded-lg p-4">
+              <p className="text-[#7F879E] text-[10px] mb-2">Migration status</p>
+              <p className="text-[#E8EAF2] font-mono text-xs">
+                {phantomRuntime?.host === 'tauri-fedora' ? 'Ready for import' : 'Browser preview — not applicable'}
+              </p>
+              <p className="mt-2 text-[10px] text-[#7F879E] leading-relaxed">
+                Legacy data is never deleted automatically. The wizard creates a recoverable backup,
+                previews record counts, imports into SQLite, then validates counts and checksums before
+                switching the runtime read path.
+              </p>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel className="xl:col-span-6">
+          <PanelHeader
+            title="Backup & Restore"
+            subtitle="Verified SQLite backups with SHA-256 checksums and integrity validation"
+          />
+          <div className="p-5 space-y-4 text-xs">
+            <div className="border border-[#1F2330] rounded-lg p-4">
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Mechanism</span>
+                <span className="font-mono text-[#E8EAF2]">SQLite online backup API</span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-[#7F879E]">Checksum</span>
+                <span className="font-mono text-[#E8EAF2]">SHA-256</span>
+              </div>
+              <p className="mt-3 text-[10px] text-[#7F879E] leading-relaxed">
+                Backups are created via SQLite's online backup API (never a raw copy of a live WAL
+                file), checksummed with SHA-256, integrity-checked, and recorded with a manifest.
+                Restore validates a staged backup before replacing the active database.
+              </p>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel className="xl:col-span-6">
+          <PanelHeader
+            title="Runtime Diagnostics"
+            subtitle="Native events, health monitoring, and security boundary status"
+          />
+          <div className="p-5 space-y-4 text-xs">
+            <div className="border border-[#1F2330] rounded-lg p-4">
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Event system</span>
+                <span className="font-mono text-[#E8EAF2]">Tauri events</span>
+              </div>
+              <div className="flex items-center justify-between gap-4 mb-3">
+                <span className="text-[#7F879E]">Security boundary</span>
+                <span className="font-mono text-[#E8EAF2]">Capability-scoped</span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-[#7F879E]">Unrestricted shell</span>
+                <span className="font-mono text-[#D9534F]">Disabled</span>
+              </div>
+            </div>
+            <p className="text-[#7F879E] leading-relaxed">
+              Phantom emits typed native events (runtime, database, device, task, security) and never
+              exposes a general-purpose unrestricted shell executor to the frontend or AI agents.
+            </p>
           </div>
         </Panel>
       </div>

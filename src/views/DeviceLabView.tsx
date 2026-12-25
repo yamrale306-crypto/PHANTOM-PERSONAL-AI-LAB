@@ -27,7 +27,17 @@ import type { AndroidDeviceRecord, DeviceLogEntry } from '../state/types';
 type DeviceTab = 'inventory' | 'mirroring' | 'screenshots' | 'logcat' | 'adapters';
 
 export function DeviceLabView() {
-  const { state, addDevice, removeDevice, addDeviceLog, logReport, notify } = useWorkspace();
+  const {
+    state,
+    addDevice,
+    removeDevice,
+    addDeviceLog,
+    logReport,
+    notify,
+    adbDiscovery,
+    refreshNativeStatus,
+    nativeStatusLoading,
+  } = useWorkspace();
   const [tab, setTab] = useState<DeviceTab>('inventory');
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(state.devices[0]?.id ?? '');
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -76,27 +86,13 @@ export function DeviceLabView() {
   const handleProbeAdb = async () => {
     setProbeError(null);
     try {
-      await browserEngineeringAdapters.adb.listDevices();
+      await refreshNativeStatus();
+      const count = adbDiscovery?.devices.length ?? 0;
+      notify(`ADB probe complete — ${count} device record${count === 1 ? '' : 's'} found.`, 'info');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'ADB bridge disconnected.';
+      const msg = err instanceof Error ? err.message : 'ADB probe failed.';
       setProbeError(msg);
-      if (selectedDevice) {
-        addDeviceLog({
-          deviceId: selectedDevice.id,
-          level: 'W',
-          tag: 'PhantomADB',
-          message: `Probe failed (expected in browser preview): ${msg}`,
-          source: 'demo-sample',
-        });
-      }
-      logReport({
-        module: 'Device Lab',
-        summary: 'Probed ADB transport bridge — disconnected in browser sandbox',
-        duration: '0.1s',
-        status: 'Failed',
-        environment: 'Browser sandbox',
-      });
-      notify('ADB bridge unavailable — Fedora Tauri 2 host required.', 'warning');
+      notify('ADB probe failed — see error details.', 'warning');
     }
   };
 
@@ -201,9 +197,30 @@ export function DeviceLabView() {
         <div className="bg-[#12141C] px-4 py-3">
           <p className="text-[11px] uppercase tracking-wider text-[#7F879E]">ADB / scrcpy</p>
           <p className="mt-1.5">
-            <StatusText tone="danger" label="Disconnected" />
+            {nativeStatusLoading ? (
+              <StatusText tone="muted" label="Loading…" />
+            ) : adbDiscovery?.adb_installed ? (
+              <>
+                <StatusText
+                  tone={
+                    adbDiscovery.devices.some((d) => d.state === 'device')
+                      ? 'success'
+                      : 'warning'
+                  }
+                  label={
+                    adbDiscovery.devices.some((d) => d.state === 'device')
+                      ? 'ADB ready'
+                      : 'No device attached'
+                  }
+                />
+              </>
+            ) : (
+              <StatusText tone="danger" label="Not installed" />
+            )}
           </p>
-          <p className="text-[11px] text-[#7F879E] mt-0.5">Tauri 2 host required</p>
+          <p className="text-[11px] text-[#7F879E] mt-0.5">
+            {adbDiscovery?.adb_version ? adbDiscovery.adb_version : 'Native host required'}
+          </p>
         </div>
         <div className="bg-[#12141C] px-4 py-3">
           <p className="text-[11px] uppercase tracking-wider text-[#7F879E]">Logcat Entries</p>
@@ -590,30 +607,107 @@ export function DeviceLabView() {
       )}
 
       {tab === 'adapters' && (
-        <Panel>
-          <PanelHeader
-            title="Device Bridge Adapters"
-            subtitle="Replaceable TypeScript contracts prepared for Fedora Tauri 2 Rust invoke() backends."
-          />
-          <div className="divide-y divide-[#1F2330]">
-            {adapterRows.map((bridge) => (
-              <div key={bridge.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-sm font-medium text-[#E8EAF2]">{bridge.name}</span>
-                    <StatusText tone="danger" label="Disconnected" />
+        <>
+          <Panel>
+            <PanelHeader
+              title="Device Bridge Adapters"
+              subtitle="Replaceable TypeScript contracts prepared for Fedora Tauri 2 Rust invoke() backends."
+            />
+            <div className="divide-y divide-[#1F2330]">
+              {adapterRows.map((bridge) => {
+                const isAdbReady =
+                  bridge.id === 'adb' &&
+                  adbDiscovery?.adb_installed &&
+                  adbDiscovery.devices.some((d) => d.state === 'device');
+                return (
+                  <div
+                    key={bridge.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-sm font-medium text-[#E8EAF2]">{bridge.name}</span>
+                        {isAdbReady ? (
+                          <StatusText tone="success" label="Ready" />
+                        ) : adbDiscovery?.adb_installed && bridge.id === 'adb' ? (
+                          <StatusText tone="warning" label="No device attached" />
+                        ) : (
+                          <StatusText tone="danger" label="Disconnected" />
+                        )}
+                      </div>
+                      <p className="mt-1 font-mono text-[11px] text-[#636B82]">
+                        {bridge.binaryHint}
+                      </p>
+                      <p className="mt-1 text-xs text-[#7F879E]">{bridge.detail}</p>
+                    </div>
+                    <SecondaryButton onClick={() => void handleProbeAdb()}>
+                      <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
+                      Probe Bridge
+                    </SecondaryButton>
                   </div>
-                  <p className="mt-1 font-mono text-[11px] text-[#636B82]">{bridge.binaryHint}</p>
-                  <p className="mt-1 text-xs text-[#7F879E]">{bridge.detail}</p>
+                );
+              })}
+            </div>
+          </Panel>
+
+          {adbDiscovery && (
+            <Panel>
+              <PanelHeader
+                title="Native ADB Discovery"
+                subtitle="Read-only `adb devices -l` result from the Fedora Tauri 2 host."
+                action={
+                  <SecondaryButton onClick={() => void handleProbeAdb()}>
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Refresh
+                  </SecondaryButton>
+                }
+              />
+              <div className="p-4 space-y-2 text-xs">
+                <div className="grid grid-cols-3 gap-4 text-[#7F879E] font-mono">
+                  <div>
+                    <p className="text-[10px] text-[#636B82]">ADB installed</p>
+                    <p className="text-xs">
+                      {adbDiscovery.adb_installed ? 'Yes' : 'No'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-[#636B82]">Version</p>
+                    <p className="text-xs">{adbDiscovery.adb_version ?? '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-[#636B82]">Devices</p>
+                    <p className="text-xs">{adbDiscovery.devices.length}</p>
+                  </div>
                 </div>
-                <SecondaryButton onClick={() => void handleProbeAdb()}>
-                  <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-                  Probe Bridge
-                </SecondaryButton>
+                {adbDiscovery.error && (
+                  <p className="text-[#D9534F]">{adbDiscovery.error}</p>
+                )}
+                <ul className="divide-y divide-[#1F2330]">
+                  {adbDiscovery.devices.map((d) => (
+                    <li key={d.serial} className="px-2 py-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[#E8EAF2]">{d.serial}</span>
+                        <StatusText
+                          tone={d.state === 'device' ? 'success' : 'warning'}
+                          label={d.state}
+                        />
+                        <span className="ml-auto text-[10px] text-[#7F879E]">{d.model}</span>
+                      </div>
+                      <p className="mt-0.5 text-[10px] text-[#636B82]">
+                        {d.transport} · {d.detail ?? ''}
+                      </p>
+                    </li>
+                  ))}
+                  {adbDiscovery.devices.length === 0 && !adbDiscovery.error && (
+                    <p className="px-2 py-2 text-[11px] text-[#7F879E]">
+                      No ADB devices detected.
+                    </p>
+                  )}
+                </ul>
               </div>
-            ))}
-          </div>
-        </Panel>
+            </Panel>
+          )}
+        </>
       )}
     </div>
   );

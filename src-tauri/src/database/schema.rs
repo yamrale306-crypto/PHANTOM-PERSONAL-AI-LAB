@@ -1,0 +1,226 @@
+use crate::errors::PhantomError;
+use crate::errors::PhantomResult;
+use rusqlite::Connection;
+
+/**
+ * Current schema version. Increment on every breaking schema change.
+ */
+pub const SCHEMA_VERSION: u32 = 1;
+
+/**
+ * All DDL statements for the initial schema, in dependency order.
+ */
+const SCHEMA_STATEMENTS: &[&str] = &[
+    // Schema version tracking
+    r#"CREATE TABLE IF NOT EXISTS schema_version (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL
+    );"#,
+    // Global memory
+    r#"CREATE TABLE IF NOT EXISTS global_memory (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );"#,
+    // Project memory — isolated per project_id
+    r#"CREATE TABLE IF NOT EXISTS project_memory (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );"#,
+    // Agent memory — isolated per agent_id
+    r#"CREATE TABLE IF NOT EXISTS agent_memory (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );"#,
+    // Application (APK) memory — per application_id
+    r#"CREATE TABLE IF NOT EXISTS application_memory (
+        id TEXT PRIMARY KEY,
+        application_id TEXT NOT NULL,
+        sha256 TEXT,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );"#,
+    // Session memory — per session_id, optional expiry
+    r#"CREATE TABLE IF NOT EXISTS session_memory (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        updated_at TEXT NOT NULL
+    );"#,
+    // Cross-project / cross-agent grants for explicit access delegation
+    r#"CREATE TABLE IF NOT EXISTS memory_grants (
+        id TEXT PRIMARY KEY,
+        grantor_id TEXT NOT NULL,
+        grantee_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        scope_owner_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );"#,
+    // Backup manifests
+    r#"CREATE TABLE IF NOT EXISTS backups (
+        backup_id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        schema_version INTEGER NOT NULL,
+        database_file_name TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        app_version TEXT NOT NULL,
+        verified INTEGER NOT NULL DEFAULT 0
+    );"#,
+];
+
+/**
+ * Indexes to support scoped queries and isolation enforcement.
+ */
+const INDEX_STATEMENTS: &[&str] = &[
+    r#"CREATE INDEX IF NOT EXISTS idx_project_memory_project_id ON project_memory(project_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_agent_memory_agent_id ON agent_memory(agent_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_application_memory_application_id ON application_memory(application_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_session_memory_session_id ON session_memory(session_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_global_memory_created_by ON global_memory(created_by);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_memory_grants_grantee ON memory_grants(grantee_id, scope, scope_owner_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_backups_created_at ON backups(created_at);"#,
+];
+
+/**
+ * Apply the full schema inside a single transaction with WAL mode,
+ * foreign-key enforcement, and a busy timeout.
+ */
+pub fn apply_schema(conn: &Connection) -> PhantomResult<()> {
+    // WAL journal mode — concurrent readers, safe crash recovery
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    // Enforce foreign keys
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    // Busy timeout so writers don't immediately fail under contention
+    conn.pragma_update(None, "busy_timeout", "5000")?;
+
+    let tx = conn.transaction()?;
+    for stmt in SCHEMA_STATEMENTS {
+        tx.execute_batch(stmt)?;
+    }
+    for stmt in INDEX_STATEMENTS {
+        tx.execute_batch(stmt)?;
+    }
+
+    // Record the schema version (idempotent)
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?1, ?2)",
+        rusqlite::params![SCHEMA_VERSION, chrono::Utc::now().to_rfc3339()],
+    )?;
+
+    tx.commit()?;
+    Ok(())
+}
+
+/**
+ * Read the currently applied schema version. Returns 0 if no version recorded.
+ */
+pub fn get_schema_version(conn: &Connection) -> PhantomResult<u32> {
+    let row: Option<u32> = conn
+        .query_row("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(row.unwrap_or(0))
+}
+
+/**
+ * Idempotent migration runner. Only applies migrations when the stored
+ * version is behind the current SCHEMA_VERSION. Duplicate migration
+ * applications are prevented by the schema_version table.
+ */
+pub fn run_migrations(conn: &Connection) -> PhantomResult<u32> {
+    let current = get_schema_version(conn)?;
+    if current >= SCHEMA_VERSION {
+        return Ok(current);
+    }
+
+    apply_schema(conn)?;
+
+    let new_version = get_schema_version(conn)?;
+    Ok(new_version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn apply_schema_creates_all_tables_and_indexes() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_schema(&conn).unwrap();
+
+        // Verify every expected table exists
+        for table in [
+            "schema_version",
+            "global_memory",
+            "project_memory",
+            "agent_memory",
+            "application_memory",
+            "session_memory",
+            "memory_grants",
+            "backups",
+        ] {
+            let count: u32 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    rusqlite::params![table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "table {} should exist", table);
+        }
+    }
+
+    #[test]
+    fn run_migrations_is_idempotent() {
+        let conn = Connection::open_in_memory().unwrap();
+        let v1 = run_migrations(&conn).unwrap();
+        assert_eq!(v1, SCHEMA_VERSION);
+        let v2 = run_migrations(&conn).unwrap();
+        assert_eq!(v2, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn wal_mode_is_enabled() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_schema(&conn).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+    }
+
+    #[test]
+    fn foreign_keys_are_enforced() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_schema(&conn).unwrap();
+        let on: bool = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert!(on);
+    }
+}

@@ -28,6 +28,10 @@ export function HomeView() {
     cloudStatus,
     cloudStatusLoading,
     refreshCloudStatus,
+    refreshNativeStatus,
+    nativeStatusLoading,
+    adbDiscovery,
+    hostCapabilities,
     setActiveNav,
     setSelectedProjectId,
     decideApproval,
@@ -37,6 +41,10 @@ export function HomeView() {
   const pendingApprovals = state.approvals.filter((a) => a.status === 'Pending');
   const recentProjects = state.projects.slice(0, 5);
   const recentActivities = state.activities.slice(0, 6);
+
+  const connectedDevices = adbDiscovery?.devices.filter((d) => d.state === 'device').length ?? 0;
+  const adbInstalled = adbDiscovery?.adb_installed ?? false;
+  const adbError = adbDiscovery?.error ?? null;
 
   const cloudLabel = cloudStatusLoading
     ? 'Checking'
@@ -85,6 +93,17 @@ export function HomeView() {
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Check status</span>
           </SecondaryButton>
+          {nativeStatusLoading ? (
+            <SecondaryButton disabled>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Loading native host…</span>
+            </SecondaryButton>
+          ) : (
+            <SecondaryButton onClick={() => void refreshNativeStatus()}>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Refresh native host</span>
+            </SecondaryButton>
+          )}
           <PrimaryButton onClick={() => setActiveNav('assistant')}>
             <Bot className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Start session</span>
@@ -118,9 +137,15 @@ export function HomeView() {
         <div className="bg-[#12141C] px-5 py-4">
           <p className="text-xs text-[#7F879E]">Connected devices</p>
           <p className="mt-1.5 text-2xl font-semibold text-[#E8EAF2] tabular-nums font-mono">
-            0
+            {connectedDevices}
           </p>
-          <p className="mt-1 text-xs text-[#7F879E]">ADB bridge disconnected</p>
+          <p className="mt-1 text-xs text-[#7F879E]">
+            {adbInstalled
+              ? adbDiscovery?.devices.length ?? 0 === 0
+                ? 'ADB ready — no device attached'
+                : `${connectedDevices} device${connectedDevices === 1 ? '' : 's'} attached`
+              : 'ADB not installed — native host required'}
+          </p>
         </div>
         <div className="bg-[#12141C] px-5 py-4">
           <p className="text-xs text-[#7F879E]">Cloud AI status</p>
@@ -141,6 +166,13 @@ export function HomeView() {
           </p>
         </div>
       </div>
+
+      {adbError && (
+        <div className="rounded-md border border-[#D9534F]/40 bg-[#D9534F]/10 px-4 py-3 text-xs text-[#E8EAF2]">
+          <span className="text-[#D9534F] font-medium">ADB discovery error:</span>{' '}
+          {adbError}
+        </div>
+      )}
 
       {/* Main 2-column grid */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">

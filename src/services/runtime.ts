@@ -155,3 +155,79 @@ export const browserPhantomRuntime: PhantomRuntime = {
   orchestrator: demoAgentOrchestratorAdapter,
   bridges: DEFAULT_NATIVE_BRIDGES,
 };
+
+/**
+ * Tauri-native runtime adapter. Only active when Phantom runs inside the
+ * Fedora-native Tauri 2 desktop shell. Routes cloud AI and native tool
+ * operations through typed Rust commands via `invoke()`.
+ *
+ * Browser preview never uses this — `isTauriAvailable()` guards selection.
+ */
+export async function buildTauriRuntime(): Promise<PhantomRuntime> {
+  const {
+    getHostStatus,
+    getHostCapabilities,
+    getNativeRuntimeInfo,
+    getApplicationVersion,
+    getToolHealth,
+    getAdbDiscovery,
+    adaptToolHealth,
+    adaptAdbDevices,
+    isTauriAvailable,
+  } = await import('./nativeBridge');
+
+  if (!isTauriAvailable()) {
+    throw new Error('Tauri native host is not available in this context.');
+  }
+
+  const [status, capabilities, runtimeInfo, appVersion] = await Promise.all([
+    getHostStatus(),
+    getHostCapabilities(),
+    getNativeRuntimeInfo(),
+    getApplicationVersion(),
+  ]);
+
+  const bridges: BridgeHealth[] = adaptToolHealth(status.tools);
+
+  return {
+    host: 'tauri-fedora',
+    cloudAi: {
+      fetchStatus: async (): Promise<CloudAiStatusResponse> => {
+        const response = await fetch('/api/status');
+        if (!response.ok) {
+          throw new CloudGatewayError(
+            `Status endpoint returned HTTP ${response.status}`,
+            response.status,
+            'STATUS_ERROR',
+          );
+        }
+        return (await response.json()) as CloudAiStatusResponse;
+      },
+      sendAssistantMessage,
+    },
+    orchestrator: demoAgentOrchestratorAdapter,
+    bridges,
+  };
+}
+
+/**
+ * getPhantomRuntime — select the correct runtime using the official Tauri v2 API.
+ *
+ * When running inside the Tauri desktop shell (window.__TAURI__ present),
+ * build the Tauri-native runtime backed by Rust commands. Otherwise fall back
+ * to the honest browser-sandbox runtime whose native bridges report
+ * disconnected status. Native operations are never exposed to ordinary
+ * browser execution.
+ */
+export async function getPhantomRuntime(): Promise<PhantomRuntime> {
+  const { isTauriAvailable } = await import('./nativeBridge');
+  if (isTauriAvailable()) {
+    try {
+      return await buildTauriRuntime();
+    } catch {
+      // Fall back honestly to browser sandbox if Tauri init fails.
+      return browserPhantomRuntime;
+    }
+  }
+  return browserPhantomRuntime;
+}

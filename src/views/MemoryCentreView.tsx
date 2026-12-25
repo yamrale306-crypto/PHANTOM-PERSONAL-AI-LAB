@@ -14,7 +14,13 @@ import {
 } from '../components/ui';
 
 export function MemoryCentreView() {
-  const { state, createMemory, removeMemory } = useWorkspace();
+  const {
+    state,
+    createMemory,
+    removeMemory,
+    phantomRuntime,
+    hostCapabilities,
+  } = useWorkspace();
   const [scopeFilter, setScopeFilter] = useState<'All' | MemoryEntry['scope']>('All');
   const [title, setTitle] = useState('');
   const [scope, setScope] = useState<MemoryEntry['scope']>('Knowledge');
@@ -25,6 +31,9 @@ export function MemoryCentreView() {
   const filtered = state.memories.filter(
     (m) => scopeFilter === 'All' || m.scope === scopeFilter,
   );
+
+  const isNativeMemory = phantomRuntime?.host === 'tauri-fedora';
+  const sqliteReady = hostCapabilities?.sqlite ?? false;
 
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
@@ -44,7 +53,11 @@ export function MemoryCentreView() {
       <PageHeader
         title="Memory Centre"
         subtitle="Curate persistent project memory, agent guidance, and reverse engineering reference notes."
-        demoNotice="Initial notes are demo entries stored locally inside your browser workspace."
+        demoNotice={
+          isNativeMemory
+            ? `Persistent memory backend: SQLite (WAL) via Tauri 2 native host — ${sqliteReady ? 'ready' : 'initializing'}.`
+            : 'Browser preview: memories held in local workspace state. Native SQLite memory activates in the Tauri 2 desktop shell.'
+        }
       />
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">

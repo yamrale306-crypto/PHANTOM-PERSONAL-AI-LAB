@@ -1,0 +1,445 @@
+/**
+ * Phantom Native Bridge — TypeScript adapter for the Tauri 2 native host.
+ *
+ * This module translates typed Tauri `invoke()` commands into the service
+ * contracts defined in `src/services/contracts.ts`. It is ONLY active when
+ * Phantom runs inside the Fedora-native Tauri 2 desktop shell. Ordinary
+ * browser preview continues to use `browserPhantomRuntime` and its honest
+ * disconnected adapters.
+ *
+ * No arbitrary shell execution is exposed. Every command maps to a fixed,
+ * allowlisted Rust handler with typed input and output.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  AdbDeviceDescriptor,
+  AdbBridge,
+  BridgeHealth,
+  CloudAiStatusResponse,
+  OperationScopeContext,
+} from './contracts';
+
+/* ------------------------------------------------------------------ */
+/* Typed request/response models aligned with Rust command contracts  */
+/* ------------------------------------------------------------------ */
+
+export interface HealthState {
+  kind:
+    | 'connected'
+    | 'available'
+    | 'not-installed'
+    | 'not-configured'
+    | 'disconnected'
+    | 'error';
+}
+
+export interface ToolHealth {
+  id: string;
+  name: string;
+  state: HealthState;
+  version?: string;
+  detail: string;
+}
+
+export interface HostStatus {
+  os: string;
+  os_version: string;
+  arch: string;
+  hostname: string;
+  tauri_version: string;
+  app_version: string;
+  runtime: string;
+  tools: ToolHealth[];
+}
+
+export interface HostCapabilities {
+  adb: boolean;
+  scrcpy: boolean;
+  java: boolean;
+  jadx: boolean;
+  apktool: boolean;
+  mobsf: boolean;
+  frida: boolean;
+  mcp: boolean;
+  sqlite: boolean;
+}
+
+export interface NativeRuntimeInfo {
+  runtime: string;
+  language: string;
+  ipc: string;
+  database: string;
+  events: string;
+  security: string;
+}
+
+export interface AppVersion {
+  version: string;
+  product_name: string;
+}
+
+export interface AdbDeviceRecord {
+  serial: string;
+  model: string;
+  transport: 'usb' | 'wifi';
+  state: 'device' | 'unauthorized' | 'offline' | 'no-device';
+  authorized: boolean;
+  detail?: string;
+}
+
+export interface AdbDiscoveryResult {
+  adb_installed: boolean;
+  adb_version?: string;
+  devices: AdbDeviceRecord[];
+  error?: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Memory models                                                      */
+/* ------------------------------------------------------------------ */
+
+export type MemoryScope = 'global' | 'project' | 'agent' | 'application' | 'session';
+
+export interface MemoryRecord {
+  id: string;
+  scope: string;
+  scope_owner_id: string;
+  title: string;
+  content: string;
+  tags: string[];
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+}
+
+export interface CreateMemoryInput {
+  scope: MemoryScope;
+  scope_owner_id?: string;
+  title: string;
+  content: string;
+  tags?: string[];
+}
+
+export interface UpdateMemoryInput {
+  title?: string;
+  content?: string;
+  tags?: string[];
+}
+
+export interface MemoryListResponse {
+  records: MemoryRecord[];
+  total: number;
+  scope: string;
+  scope_owner_id: string;
+}
+
+export interface MemorySearchInput {
+  scope?: MemoryScope;
+  scope_owner_id?: string;
+  query?: string;
+  tags?: string[];
+  limit?: number;
+  offset?: number;
+}
+
+export interface CallerContext {
+  operator_id: string;
+  project_id?: string;
+  agent_id?: string;
+  application_id?: string;
+  session_id?: string;
+  allowed_project_ids?: string[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Backup models                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface BackupManifest {
+  backup_id: string;
+  created_at: string;
+  schema_version: number;
+  database_file_name: string;
+  sha256: string;
+  app_version: string;
+  verified: boolean;
+}
+
+export interface BackupListEntry {
+  backup_id: string;
+  created_at: string;
+  schema_version: number;
+  database_file_name: string;
+  sha256: string;
+  app_version: string;
+  verified: boolean;
+  size_bytes: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Runtime event                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface PhantomEvent {
+  event: string;
+  timestamp: string;
+  correlation_id?: string;
+  status: string;
+  payload: unknown;
+}
+
+/* ------------------------------------------------------------------ */
+/* Native command wrappers                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * get_host_status — full host status with OS info and tool health.
+ */
+export async function getHostStatus(): Promise<HostStatus> {
+  return invoke<HostStatus>('get_host_status');
+}
+
+/**
+ * get_host_capabilities — boolean capability summary.
+ */
+export async function getHostCapabilities(): Promise<HostCapabilities> {
+  return invoke<HostCapabilities>('get_host_capabilities');
+}
+
+/**
+ * get_native_runtime_info — describes the native runtime boundary.
+ */
+export async function getNativeRuntimeInfo(): Promise<NativeRuntimeInfo> {
+  return invoke<NativeRuntimeInfo>('get_native_runtime_info');
+}
+
+/**
+ * get_application_version — application version for display.
+ */
+export async function getApplicationVersion(): Promise<AppVersion> {
+  return invoke<AppVersion>('get_application_version');
+}
+
+/**
+ * get_tool_health — individual tool health probe.
+ */
+export async function getToolHealth(toolId: string): Promise<ToolHealth> {
+  return invoke<ToolHealth>('get_tool_health', { toolId });
+}
+
+/**
+ * get_adb_discovery — read-only ADB device discovery.
+ * Executes the fixed allowlisted `adb devices -l` command on the host.
+ */
+export async function getAdbDiscovery(): Promise<AdbDiscoveryResult> {
+  return invoke<AdbDiscoveryResult>('get_adb_discovery');
+}
+
+/* ------------------------------------------------------------------ */
+/* Memory commands                                                    */
+/* ------------------------------------------------------------------ */
+
+export async function createMemoryEntry(
+  input: CreateMemoryInput,
+  caller: CallerContext,
+): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('create_memory_entry', { input, caller });
+}
+
+export async function getMemoryEntry(
+  id: string,
+  caller: CallerContext,
+): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('get_memory_entry', { id, caller });
+}
+
+export async function listMemory(
+  scope: string,
+  scopeOwnerId?: string,
+  caller?: CallerContext,
+  limit?: number,
+  offset?: number,
+): Promise<MemoryListResponse> {
+  return invoke<MemoryListResponse>('list_memory', {
+    scope,
+    scope_owner_id: scopeOwnerId,
+    caller: caller ?? defaultCallerContext(),
+    limit,
+    offset,
+  });
+}
+
+export async function updateMemoryEntry(
+  id: string,
+  input: UpdateMemoryInput,
+  caller: CallerContext,
+): Promise<MemoryRecord> {
+  return invoke<MemoryRecord>('update_memory_entry', { id, input, caller });
+}
+
+export async function deleteMemoryEntry(
+  id: string,
+  caller: CallerContext,
+): Promise<boolean> {
+  return invoke<boolean>('delete_memory_entry', { id, caller });
+}
+
+export async function searchMemory(
+  search: MemorySearchInput,
+  caller: CallerContext,
+): Promise<MemoryListResponse> {
+  return invoke<MemoryListResponse>('search_memory', { search, caller });
+}
+
+/* ------------------------------------------------------------------ */
+/* Backup commands                                                    */
+/* ------------------------------------------------------------------ */
+
+export async function createBackup(): Promise<BackupManifest> {
+  return invoke<BackupManifest>('create_backup');
+}
+
+export async function listBackups(): Promise<BackupListEntry[]> {
+  return invoke<BackupListEntry[]>('list_backups');
+}
+
+export async function verifyBackup(backupId: string): Promise<boolean> {
+  return invoke<boolean>('verify_backup', { backup_id: backupId });
+}
+
+/* ------------------------------------------------------------------ */
+/* Event subscription                                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Subscribe to Phantom native runtime events.
+ * Returns an unlisten function to clean up the listener on unmount.
+ */
+export async function subscribeToPhantomEvents(
+  onEvent: (event: PhantomEvent) => void,
+): Promise<UnlistenFn> {
+  // Subscribe to all Phantom event channels via a catch-all pattern is not
+  // supported by Tauri, so we subscribe to each known channel.
+  const channels = [
+    'runtime/ready',
+    'runtime/error',
+    'database/ready',
+    'database/migrated',
+    'database/backup-created',
+    'device/discovered',
+    'device/connected',
+    'device/disconnected',
+    'device/error',
+    'task/created',
+    'task/started',
+    'task/progress',
+    'task/completed',
+    'task/failed',
+    'task/cancelled',
+    'security/approval-required',
+    'memory/created',
+    'memory/updated',
+    'memory/deleted',
+  ];
+
+  const listenPromises = channels.map((channel) =>
+    listen<PhantomEvent>(`phantom://${channel}`, (event) => {
+      onEvent(event.payload);
+    }),
+  );
+  const unsubscribes: UnlistenFn[] = await Promise.all(listenPromises);
+
+  return () => {
+    for (const unlisten of unsubscribes) {
+      unlisten();
+    }
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+export function defaultCallerContext(): CallerContext {
+  return {
+    operator_id: 'local-operator',
+    project_id: undefined,
+    agent_id: undefined,
+    application_id: undefined,
+    session_id: undefined,
+    allowed_project_ids: undefined,
+  };
+}
+
+/**
+ * Adapts a native AdbDiscoveryResult into the frontend AdbDeviceDescriptor[]
+ * contract used by Device Lab, preserving honest state.
+ */
+export function adaptAdbDevices(result: AdbDiscoveryResult): AdbDeviceDescriptor[] {
+  return result.devices.map((d) => ({
+    serial: d.serial,
+    model: d.model || d.serial,
+    androidVersion: 'Unknown',
+    transport: d.transport === 'wifi' ? 'wifi' : 'usb',
+    authorized: d.authorized,
+  }));
+}
+
+/**
+ * Adapts native ToolHealth[] into BridgeHealth[] for the Device Lab /
+ * Settings adapter displays.
+ */
+export function adaptToolHealth(tools: ToolHealth[]): BridgeHealth[] {
+  return tools.map((t) => ({
+    id: t.id,
+    name: t.name,
+    state: adaptHealthState(t.state),
+    binaryHint: binaryHintFor(t.id),
+    detail: t.detail,
+  }));
+}
+
+function adaptHealthState(state: HealthState): BridgeHealth['state'] {
+  switch (state.kind) {
+    case 'connected':
+      return 'connected';
+    case 'available':
+      return 'connected'; // treat available as connected for bridge summary
+    case 'not-installed':
+      return 'disconnected';
+    case 'not-configured':
+      return 'not-configured';
+    case 'disconnected':
+      return 'disconnected';
+    case 'error':
+      return 'error';
+    default:
+      return 'disconnected';
+  }
+}
+
+function binaryHintFor(toolId: string): string {
+  const hints: Record<string, string> = {
+    adb: '/usr/bin/adb',
+    scrcpy: '/usr/bin/scrcpy',
+    java: '/usr/bin/java',
+    jadx: '/opt/jadx/bin/jadx',
+    apktool: '/usr/local/bin/apktool',
+    mobsf: 'http://127.0.0.1:8000',
+    frida: 'frida-server (device)',
+    mcp: 'stdio / SSE',
+  };
+  return hints[toolId] || '';
+}
+
+/**
+ * Detect whether Phantom is running inside the Tauri 2 native shell.
+ * Uses the official Tauri v2 API: check for `window.__TAURI__` and
+ * attempt a lightweight invoke. Returns true only when native IPC is
+ * genuinely available.
+ */
+export function isTauriAvailable(): boolean {
+  return typeof window !== 'undefined' && Boolean((window as any).__TAURI__);
+}

@@ -53,8 +53,17 @@ import type {
   WorkspaceSettings,
   WorkspaceState,
 } from './types';
-import { browserPhantomRuntime } from '../services/runtime';
-import type { AgentOrchestratorAdapter, CloudAiStatusResponse } from '../services/contracts';
+import { browserPhantomRuntime, getPhantomRuntime } from '../services/runtime';
+import type {
+  AgentOrchestratorAdapter,
+  CloudAiStatusResponse,
+  PhantomRuntime,
+} from '../services/contracts';
+import type {
+  AdbDiscoveryResult,
+  HostCapabilities,
+  HostStatus,
+} from '../services/nativeBridge';
 
 const STORAGE_KEY = 'phantom_workspace_v1';
 
@@ -75,6 +84,13 @@ interface WorkspaceContextValue {
   cloudStatusError: string | null;
   refreshCloudStatus: () => Promise<void>;
   orchestrator: AgentOrchestratorAdapter;
+  phantomRuntime: PhantomRuntime | null;
+  hostStatus: HostStatus | null;
+  hostCapabilities: HostCapabilities | null;
+  adbDiscovery: AdbDiscoveryResult | null;
+  nativeStatusLoading: boolean;
+  nativeStatusError: string | null;
+  refreshNativeStatus: () => Promise<void>;
   toast: ToastMessage | null;
   notify: (text: string, tone?: 'success' | 'info' | 'warning') => void;
   dismissToast: () => void;
@@ -229,6 +245,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [cloudStatus, setCloudStatus] = useState<CloudAiStatusResponse | null>(null);
   const [cloudStatusLoading, setCloudStatusLoading] = useState<boolean>(true);
   const [cloudStatusError, setCloudStatusError] = useState<string | null>(null);
+  const [phantomRuntime, setPhantomRuntime] = useState<PhantomRuntime | null>(null);
+  const [hostStatus, setHostStatus] = useState<HostStatus | null>(null);
+  const [hostCapabilities, setHostCapabilities] = useState<HostCapabilities | null>(null);
+  const [adbDiscovery, setAdbDiscovery] = useState<AdbDiscoveryResult | null>(null);
+  const [nativeStatusLoading, setNativeStatusLoading] = useState<boolean>(false);
+  const [nativeStatusError, setNativeStatusError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   useEffect(() => {
@@ -255,7 +277,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setCloudStatusLoading(true);
     setCloudStatusError(null);
     try {
-      const data = await browserPhantomRuntime.cloudAi.fetchStatus();
+      const runtime = phantomRuntime ?? (await getPhantomRuntime());
+      if (!phantomRuntime) setPhantomRuntime(runtime);
+      const data = await runtime.cloudAi.fetchStatus();
       setCloudStatus(data);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unable to reach /api/status';
@@ -264,6 +288,56 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setCloudStatusLoading(false);
     }
+  }, [phantomRuntime]);
+
+  const refreshNativeStatus = useCallback(async () => {
+    const runtime = phantomRuntime;
+    if (!runtime || runtime.host !== 'tauri-fedora') {
+      setNativeStatusError(null);
+      return;
+    }
+    setNativeStatusLoading(true);
+    setNativeStatusError(null);
+    try {
+      const [status, capabilities, adb] = await Promise.all([
+        (async () => {
+          const { getHostStatus } = await import('../services/nativeBridge');
+          return getHostStatus();
+        })(),
+        (async () => {
+          const { getHostCapabilities } = await import('../services/nativeBridge');
+          return getHostCapabilities();
+        })(),
+        (async () => {
+          const { getAdbDiscovery } = await import('../services/nativeBridge');
+          return getAdbDiscovery();
+        })(),
+      ]);
+      setHostStatus(status);
+      setHostCapabilities(capabilities);
+      setAdbDiscovery(adb);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unable to read native host status';
+      setNativeStatusError(message);
+    } finally {
+      setNativeStatusLoading(false);
+    }
+  }, [phantomRuntime]);
+
+  // Load the Tauri runtime and native host status when available.
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const runtime = await getPhantomRuntime();
+      if (!mounted) return;
+      setPhantomRuntime(runtime);
+      if (runtime.host === 'tauri-fedora') {
+        void refreshNativeStatus();
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -738,7 +812,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       cloudStatusLoading,
       cloudStatusError,
       refreshCloudStatus,
-      orchestrator: browserPhantomRuntime.orchestrator,
+      phantomRuntime,
+      hostStatus,
+      hostCapabilities,
+      adbDiscovery,
+      nativeStatusLoading,
+      nativeStatusError,
+      refreshNativeStatus,
+      orchestrator: phantomRuntime?.orchestrator ?? browserPhantomRuntime.orchestrator,
       toast,
       notify,
       dismissToast,
@@ -791,6 +872,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       cloudStatusLoading,
       cloudStatusError,
       refreshCloudStatus,
+      phantomRuntime,
+      hostStatus,
+      hostCapabilities,
+      adbDiscovery,
+      nativeStatusLoading,
+      nativeStatusError,
+      refreshNativeStatus,
       toast,
       notify,
       dismissToast,
