@@ -27,7 +27,19 @@ import {
   removeWorkflowEdge,
 } from '../state/engineeringLogic';
 import type { WorkflowPlannedStep } from '../state/engineeringLogic';
-import type { WorkflowEdge, WorkflowNode, WorkflowNodeKind } from '../state/types';
+import type {
+  WorkflowEdge,
+  WorkflowNode,
+  WorkflowNodeKind,
+} from '../state/types';
+import type { AutomationStepDetail } from '../services/contracts';
+import {
+  automationCancel,
+  automationExecute,
+  automationGetExecution,
+  automationListExecutions,
+  isTauriAvailable,
+} from '../services/nativeBridge';
 
 const NODE_W = 168;
 const NODE_H = 66;
@@ -79,6 +91,10 @@ export function AutomationStudioView() {
   const [execLogs, setExecLogs] = useState<
     Array<{ id: string; time: string; message: string; tone: 'info' | 'accent' | 'warning' | 'success' | 'danger' }>
   >([]);
+
+  // Native execution engine (Tauri)
+  const [nativeExecutionId, setNativeExecutionId] = useState<string | null>(null);
+  const [nativeSteps, setNativeSteps] = useState<AutomationStepDetail[]>([]);
 
   const workflow = useMemo(
     () => state.workflows.find((w) => w.id === selectedWorkflowId) ?? state.workflows[0],
@@ -221,16 +237,94 @@ export function AutomationStudioView() {
     dragRef.current = null;
   };
 
-  const handleStartRun = () => {
-    const built = buildWorkflowExecutionPlan(workflow, workflow.variables ?? {});
-    setPlan(built);
-    setStepCursor(0);
-    setExecLogs([]);
-    setRunState('running');
-    appendExecLog(
-      `Started simulated dry-run (${built.length} scheduled steps). No native commands executed.`,
-      'accent',
-    );
+  const handleStartRun = async () => {
+    if (isTauriAvailable()) {
+      // Native execution via Tauri
+      try {
+        const result = await automationExecute({
+          workflow_id: workflow.id,
+          device_serial: undefined,
+          project_id: state.projects[0]?.id ?? 'default',
+          variables: workflow.variables,
+        });
+        setNativeExecutionId(result.execution_id);
+        setRunState('running');
+        setPlan([]);
+        setStepCursor(0);
+        setExecLogs([]);
+        setNativeSteps([]);
+        appendExecLog(
+          `Started native execution ${result.execution_id}.`,
+          'accent',
+        );
+        // Poll for execution status
+        void pollExecutionStatus(result.execution_id);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Native execution failed.';
+        appendExecLog(msg, 'danger');
+      }
+    } else {
+      // Simulated dry-run in browser preview
+      const built = buildWorkflowExecutionPlan(workflow, workflow.variables ?? {});
+      setPlan(built);
+      setStepCursor(0);
+      setExecLogs([]);
+      setRunState('running');
+      setNativeExecutionId(null);
+      appendExecLog(
+        `Started simulated dry-run (${built.length} scheduled steps). No native commands executed.`,
+        'accent',
+      );
+    }
+  };
+
+  const pollExecutionStatus = async (executionId: string) => {
+    const maxPolls = 60;
+    let polls = 0;
+    while (polls < maxPolls) {
+      // Check if execution was cancelled
+      const currentState = runState;
+      if (currentState === 'cancelled') {
+        try {
+          await automationCancel({ execution_id: executionId });
+        } catch {
+          // Ignore cancel errors
+        }
+        return;
+      }
+
+      try {
+        const result = await automationGetExecution({ execution_id: executionId });
+        setNativeSteps(result.steps);
+        const status = result.execution.status;
+        if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+          setRunState(status === 'completed' ? 'completed' : status === 'failed' ? 'cancelled' : 'cancelled');
+          appendExecLog(
+            `Native execution ${status} after ${result.steps.length} steps.`,
+            status === 'completed' ? 'success' : 'danger',
+          );
+          setNativeExecutionId(null);
+          return;
+        }
+        // Still running, update steps
+        const lastStep = result.steps[result.steps.length - 1];
+        if (lastStep) {
+          appendExecLog(
+            `Step ${lastStep.step_index + 1} [${lastStep.node_kind}] ${lastStep.node_label}: ${lastStep.status}`,
+            lastStep.status === 'completed' ? 'success' : lastStep.status === 'failed' ? 'danger' : 'info',
+          );
+        }
+      } catch (err: unknown) {
+        appendExecLog(`Execution poll error: ${err instanceof Error ? err.message : String(err)}`, 'danger');
+        setRunState('cancelled');
+        setNativeExecutionId(null);
+        return;
+      }
+
+      polls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    appendExecLog('Execution polling timed out.', 'warning');
   };
 
   const handleNextStep = () => {
@@ -247,7 +341,26 @@ export function AutomationStudioView() {
     advanceStep(plan, stepCursor);
   };
 
-  const handleCancel = () => {
+  const handleCancel = async () => {
+    if (nativeExecutionId) {
+      // Cancel native execution
+      try {
+        await automationCancel({ execution_id: nativeExecutionId });
+      } catch {
+        // Ignore cancel errors
+      }
+      setRunState('cancelled');
+      setNativeExecutionId(null);
+      appendExecLog('Native execution cancelled by operator.', 'danger');
+      logReport({
+        module: 'Automation Studio',
+        summary: `Cancelled native execution for "${workflow.name}".`,
+        duration: '0.1s',
+        status: 'Warning',
+        environment: 'Tauri native',
+      });
+      return;
+    }
     if (runState !== 'running' && runState !== 'paused') return;
     setRunState('cancelled');
     appendExecLog('Simulated dry-run cancelled by operator.', 'danger');
@@ -338,25 +451,39 @@ export function AutomationStudioView() {
             {(runState === 'idle' || runState === 'completed' || runState === 'cancelled') && (
               <PrimaryButton onClick={handleStartRun}>
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                Run Dry-Run
+                {isTauriAvailable() ? 'Run Workflow' : 'Run Dry-Run'}
               </PrimaryButton>
             )}
-            {runState === 'running' && (
+            {runState === 'running' && nativeExecutionId && (
               <SecondaryButton onClick={() => setRunState('paused')}>
                 <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                 Pause
               </SecondaryButton>
             )}
-            {runState === 'paused' && (
+            {runState === 'paused' && nativeExecutionId && (
               <PrimaryButton onClick={() => setRunState('running')}>
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
                 Resume
               </PrimaryButton>
             )}
-            <SecondaryButton onClick={handleNextStep} disabled={runState === 'running'}>
-              <StepForward className="h-3.5 w-3.5" aria-hidden="true" />
-              Step
-            </SecondaryButton>
+            {runState === 'running' && !nativeExecutionId && (
+              <SecondaryButton onClick={() => setRunState('paused')}>
+                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                Pause
+              </SecondaryButton>
+            )}
+            {runState === 'paused' && !nativeExecutionId && (
+              <PrimaryButton onClick={() => setRunState('running')}>
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                Resume
+              </PrimaryButton>
+            )}
+            {!nativeExecutionId && (
+              <SecondaryButton onClick={handleNextStep} disabled={runState === 'running'}>
+                <StepForward className="h-3.5 w-3.5" aria-hidden="true" />
+                Step
+              </SecondaryButton>
+            )}
             <SecondaryButton
               onClick={handleCancel}
               disabled={runState !== 'running' && runState !== 'paused'}
@@ -364,7 +491,7 @@ export function AutomationStudioView() {
               <Square className="h-3.5 w-3.5" aria-hidden="true" />
               Cancel
             </SecondaryButton>
-            <SecondaryButton onClick={handleReset} disabled={runState === 'idle' && execLogs.length === 0}>
+            <SecondaryButton onClick={handleReset} disabled={runState === 'idle' && execLogs.length === 0 && nativeSteps.length === 0}>
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               Reset
             </SecondaryButton>
@@ -372,6 +499,9 @@ export function AutomationStudioView() {
           <div className="flex items-center gap-4 text-xs">
             <span className="text-[#7F879E] font-mono">
               {workflow.nodes.length} nodes · {workflow.edges.length} edges · {varEntries.length} vars
+            </span>
+            <span className="text-[#7F879E] font-mono">
+              {nativeExecutionId ? 'Native execution' : 'Simulated dry-run'}
             </span>
             <StatusText
               tone={
@@ -387,13 +517,21 @@ export function AutomationStudioView() {
               }
               label={
                 runState === 'idle'
-                  ? 'Idle (Simulated)'
+                  ? nativeExecutionId
+                    ? 'Idle (Native)'
+                    : 'Idle (Simulated)'
                   : runState === 'running'
-                    ? `Running ${stepCursor}/${plan.length}`
+                    ? nativeExecutionId
+                      ? `Running native execution`
+                      : `Running ${stepCursor}/${plan.length}`
                     : runState === 'paused'
-                      ? `Paused ${stepCursor}/${plan.length}`
+                      ? nativeExecutionId
+                        ? 'Paused (Native)'
+                        : `Paused ${stepCursor}/${plan.length}`
                       : runState === 'completed'
-                        ? 'Completed (Simulated)'
+                        ? nativeExecutionId
+                          ? 'Completed (Native)'
+                          : 'Completed (Simulated)'
                         : 'Cancelled'
               }
             />
@@ -841,35 +979,75 @@ export function AutomationStudioView() {
       {/* Live Execution Logs */}
       <Panel>
         <PanelHeader
-          title="Execution Logs (Simulated Dry-Run)"
-          subtitle="Tracks evaluated Condition branches, bounded Loop iterations, Pause/Resume, and Cancel events."
+          title={
+            nativeExecutionId ? 'Native Execution Steps' : 'Execution Logs (Simulated Dry-Run)'
+          }
+          subtitle={
+            nativeExecutionId
+              ? 'Step-level results from native workflow execution.'
+              : 'Tracks evaluated Condition branches, bounded Loop iterations, Pause/Resume, and Cancel events.'
+          }
         />
         <div className="divide-y divide-[#1F2330] font-mono text-[11px] bg-[#0D0F16] max-h-60 overflow-y-auto">
-          {execLogs.length === 0 ? (
+          {nativeExecutionId && nativeSteps.length === 0 && (
             <p className="px-5 py-6 text-xs font-sans text-[#7F879E]">
-              Click <strong className="text-[#E8EAF2]">Run Dry-Run</strong> or <strong className="text-[#E8EAF2]">Step</strong> to evaluate the workflow graph and inspect branch execution.
+              Execution is running. Steps will appear here as they complete.
             </p>
-          ) : (
-            execLogs.map((log) => (
-              <div key={log.id} className="flex items-start gap-3 px-5 py-2">
-                <span className="text-[#636B82] shrink-0">{log.time}</span>
-                <span
-                  className={
-                    log.tone === 'success'
-                      ? 'text-[#2EB872]'
-                      : log.tone === 'danger'
-                        ? 'text-[#D9534F]'
-                        : log.tone === 'warning'
-                          ? 'text-[#D99B26]'
-                          : log.tone === 'accent'
+          )}
+          {nativeExecutionId && nativeSteps.length > 0 && (
+            <>
+              {nativeSteps.map((step) => (
+                <div key={step.step_id} className="flex items-start gap-3 px-5 py-2">
+                  <span className="text-[#636B82] shrink-0">{step.started_at.slice(11, 19)}</span>
+                  <span
+                    className={
+                      step.status === 'completed'
+                        ? 'text-[#2EB872]'
+                        : step.status === 'failed'
+                          ? 'text-[#D9534F]'
+                          : step.status === 'running'
                             ? 'text-[#A297F9]'
                             : 'text-[#D1D6E6]'
-                  }
-                >
-                  {log.message}
-                </span>
-              </div>
-            ))
+                    }
+                  >
+                    Step {step.step_index + 1} [{step.node_kind}] {step.node_label}: {step.status}
+                  </span>
+                  {step.tool_error && (
+                    <span className="ml-2 text-[#D9534F]">({step.tool_error})</span>
+                  )}
+                </div>
+              ))}
+            </>
+          )}
+          {!nativeExecutionId && execLogs.length === 0 && (
+            <p className="px-5 py-6 text-xs font-sans text-[#7F879E]">
+              Click <strong className="text-[#E8EAF2]">Run Workflow</strong> to execute the
+              workflow graph with native tool commands.
+            </p>
+          )}
+          {!nativeExecutionId && execLogs.length > 0 && (
+            <>
+              {execLogs.map((log) => (
+                <div key={log.id} className="flex items-start gap-3 px-5 py-2">
+                  <span className="text-[#636B82] shrink-0">{log.time}</span>
+                  <span
+                    className={
+                        log.tone === 'success'
+                          ? 'text-[#2EB872]'
+                          : log.tone === 'danger'
+                            ? 'text-[#D9534F]'
+                            : log.tone === 'warning'
+                              ? 'text-[#D99B26]'
+                              : log.tone === 'accent'
+                                ? 'text-[#A297F9]'
+                                : 'text-[#D1D6E6]'
+                    }
+                  >
+                    {log.message}
+                  </span>
+                </div>
+              ))}
+            </>
           )}
         </div>
       </Panel>
