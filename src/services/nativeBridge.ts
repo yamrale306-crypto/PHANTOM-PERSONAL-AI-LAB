@@ -44,6 +44,8 @@ import type {
   AutomationGetExecutionResponse,
   AutomationListExecutionsRequest,
   AutomationListExecutionsResponse,
+  FridaReadinessRequest,
+  FridaReadinessResponse,
   OperationScopeContext,
 } from './contracts';
 
@@ -780,6 +782,18 @@ export async function automationGetExecution(
 ): Promise<AutomationGetExecutionResponse> {
   return invoke<AutomationGetExecutionResponse>(
     'automation_get_execution',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * frida_readiness — report Frida compatibility with the connected device.
+ */
+export async function fridaReadiness(
+  req: FridaReadinessRequest,
+): Promise<FridaReadinessResponse> {
+  return invoke<FridaReadinessResponse>(
+    'frida_readiness',
     req as unknown as Record<string, unknown>,
   );
 }

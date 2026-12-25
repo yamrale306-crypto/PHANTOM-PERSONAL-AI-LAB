@@ -712,6 +712,117 @@ pub async fn adb_logcat(req: AdbLogcatRequest) -> PhantomResult<AdbLogcatRespons
     })
 }
 
+/**
+ * frida_readiness — report Frida compatibility with the connected device.
+ * Checks device ABI, Android version, and Frida client availability.
+ * Does NOT attempt to install or run frida-server on the device.
+ */
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FridaReadinessRequest {
+    pub serial: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FridaReadinessResponse {
+    pub serial: String,
+    pub frida_client_version: Option<String>,
+    pub device_abi: Option<String>,
+    pub android_version: Option<String>,
+    pub android_sdk: Option<i32>,
+    pub adb_authorized: bool,
+    pub frida_server_likely_compatible: bool,
+    pub readiness_notes: Vec<String>,
+    pub recommended_action: String,
+}
+
+#[tauri::command]
+pub async fn frida_readiness(
+    app: AppHandle,
+    req: FridaReadinessRequest,
+) -> PhantomResult<FridaReadinessResponse> {
+    if req.serial.is_empty() {
+        return Err(PhantomError::invalid_input("serial"));
+    }
+
+    let mut notes: Vec<String> = Vec::new();
+    let mut recommended_action = String::new();
+
+    // Check Frida client availability
+    let frida_client_version = match Command::new("frida").arg("--version").output() {
+        Ok(o) if o.status.success() => {
+            let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            notes.push(format!("Frida client version: {}", v));
+            Some(v)
+        }
+        _ => {
+            notes.push("Frida client not found on host.".to_string());
+            recommended_action = "Install Frida client tools on the Fedora host.".to_string();
+            None
+        }
+    };
+
+    // Get device properties
+    let abi = run_adb(&req.serial, &["getprop", "ro.product.cpu.abi"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let android_version = run_adb(&req.serial, &["getprop", "ro.build.version.release"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let sdk_str = run_adb(&req.serial, &["getprop", "ro.build.version.sdk"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let android_sdk = sdk_str.as_ref().and_then(|s| s.parse::<i32>().ok());
+
+    let adb_authorized = abi.is_some() && android_version.is_some();
+
+    if adb_authorized {
+        notes.push("ADB device is authorized.".to_string());
+    } else {
+        notes.push("ADB device is not authorized. Authorize debugging on the device.".to_string());
+        recommended_action = "Authorize USB debugging on the device.".to_string();
+    }
+
+    notes.push(format!("Device ABI: {:?}", abi));
+    notes.push(format!("Android version: {:?}", android_version));
+    notes.push(format!("Android SDK: {:?}", android_sdk));
+
+    // Frida compatibility assessment
+    let compatible = frida_client_version.is_some()
+        && adb_authorized
+        && abi.as_deref() == Some("arm64-v8a")
+        && android_sdk.unwrap_or(0) >= 21;
+
+    if compatible {
+        notes.push("Frida server is likely compatible with this device.".to_string());
+        recommended_action =
+            "Push frida-server to the device and start it with appropriate privileges.".to_string();
+    } else if !adb_authorized {
+        notes.push("Cannot assess Frida compatibility without ADB authorization.".to_string());
+    } else if abi.as_deref() != Some("arm64-v8a") {
+        notes.push(format!(
+            "Frida server may need a different build for ABI {:?}.",
+            abi
+        ));
+    } else if android_sdk.unwrap_or(0) < 21 {
+        notes.push("Android 5.0+ (API 21+) is required for Frida.".to_string());
+    }
+
+    Ok(FridaReadinessResponse {
+        serial: req.serial,
+        frida_client_version,
+        device_abi: abi,
+        android_version,
+        android_sdk,
+        adb_authorized,
+        frida_server_likely_compatible: compatible,
+        readiness_notes: notes,
+        recommended_action,
+    })
+}
+
 /* ------------------------------------------------------------------ */
 /* Tests                                                              */
 /* ------------------------------------------------------------------ */

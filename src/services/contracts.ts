@@ -686,3 +686,23 @@ export interface AutomationGateway {
   listExecutions(request?: AutomationListExecutionsRequest): Promise<AutomationListExecutionsResponse>;
   getExecution(request: AutomationGetExecutionRequest): Promise<AutomationGetExecutionResponse>;
 }
+
+/* ------------------------------------------------------------------ */
+/* Frida readiness contracts                                          */
+/* ------------------------------------------------------------------ */
+
+export interface FridaReadinessRequest {
+  serial: string;
+}
+
+export interface FridaReadinessResponse {
+  serial: string;
+  frida_client_version: string | null;
+  device_abi: string | null;
+  android_version: string | null;
+  android_sdk: number | null;
+  adb_authorized: boolean;
+  frida_server_likely_compatible: boolean;
+  readiness_notes: string[];
+  recommended_action: string;
+}

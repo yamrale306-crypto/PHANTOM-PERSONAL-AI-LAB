@@ -10,7 +10,7 @@ use crate::commands::{
     adb_ext::{
         adb_install, adb_input_text, adb_keyevent, adb_list_packages, adb_launch_app,
         adb_logcat, adb_screenshot, adb_shell, adb_stop_app, adb_swipe, adb_tap,
-        get_device_properties,
+        frida_readiness, get_device_properties,
     },
     apk::{
         apk_compare, apk_extract_metadata, apk_import, apk_jadx_decompile, apk_jadx_list,
@@ -68,6 +68,7 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             adb_input_text,
             adb_keyevent,
             adb_logcat,
+            frida_readiness,
             // scrcpy screen mirroring
             scrcpy_start,
             scrcpy_stop,
