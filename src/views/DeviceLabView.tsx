@@ -1,0 +1,620 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Camera,
+  Image as ImageIcon,
+  Monitor,
+  PlugZap,
+  Plus,
+  RefreshCw,
+  ScrollText,
+  Smartphone,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
+import { useWorkspace } from '../state/WorkspaceContext';
+import {
+  PageHeader,
+  Panel,
+  PanelHeader,
+  PrimaryButton,
+  SecondaryButton,
+  StatusText,
+} from '../components/ui';
+import { filterDeviceLogs, validateDeviceInput } from '../state/engineeringLogic';
+import { browserEngineeringAdapters } from '../services/engineeringAdapters';
+import type { AndroidDeviceRecord, DeviceLogEntry } from '../state/types';
+
+type DeviceTab = 'inventory' | 'mirroring' | 'screenshots' | 'logcat' | 'adapters';
+
+export function DeviceLabView() {
+  const { state, addDevice, removeDevice, addDeviceLog, logReport, notify } = useWorkspace();
+  const [tab, setTab] = useState<DeviceTab>('inventory');
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(state.devices[0]?.id ?? '');
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+
+  // Add device form
+  const [label, setLabel] = useState('');
+  const [model, setModel] = useState('');
+  const [manufacturer, setManufacturer] = useState('OPPO');
+  const [androidVersion, setAndroidVersion] = useState('Android 15 (ColorOS)');
+  const [transport, setTransport] = useState<'usb' | 'wifi-tls'>('usb');
+  const [endpoint, setEndpoint] = useState('');
+  const [notes, setNotes] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Mirroring settings (prepared for scrcpy adapter)
+  const [maxSize, setMaxSize] = useState('1280');
+  const [maxFps, setMaxFps] = useState('60');
+  const [bitrateMbps, setBitrateMbps] = useState('8');
+  const [stayAwake, setStayAwake] = useState(true);
+  const [mirrorError, setMirrorError] = useState<string | null>(null);
+
+  // Logcat filters
+  const [logDeviceFilter, setLogDeviceFilter] = useState<string>('All');
+  const [logLevelFilter, setLogLevelFilter] = useState<DeviceLogEntry['level'] | 'All'>('All');
+  const [logQuery, setLogQuery] = useState('');
+
+  const selectedDevice = useMemo(
+    () => state.devices.find((d) => d.id === selectedDeviceId) ?? state.devices[0],
+    [selectedDeviceId, state.devices],
+  );
+
+  const filteredLogs = useMemo(
+    () => filterDeviceLogs(state.deviceLogs, logDeviceFilter, logLevelFilter, logQuery),
+    [state.deviceLogs, logDeviceFilter, logLevelFilter, logQuery],
+  );
+
+  const adapterRows = useMemo(
+    () =>
+      browserEngineeringAdapters
+        .getHealthSummary()
+        .filter((b) => ['adb', 'scrcpy', 'frida'].includes(b.id)),
+    [],
+  );
+
+  const handleProbeAdb = async () => {
+    setProbeError(null);
+    try {
+      await browserEngineeringAdapters.adb.listDevices();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'ADB bridge disconnected.';
+      setProbeError(msg);
+      if (selectedDevice) {
+        addDeviceLog({
+          deviceId: selectedDevice.id,
+          level: 'W',
+          tag: 'PhantomADB',
+          message: `Probe failed (expected in browser preview): ${msg}`,
+          source: 'demo-sample',
+        });
+      }
+      logReport({
+        module: 'Device Lab',
+        summary: 'Probed ADB transport bridge — disconnected in browser sandbox',
+        duration: '0.1s',
+        status: 'Failed',
+        environment: 'Browser sandbox',
+      });
+      notify('ADB bridge unavailable — Fedora Tauri 2 host required.', 'warning');
+    }
+  };
+
+  const handleStartScrcpy = async () => {
+    setMirrorError(null);
+    try {
+      await browserEngineeringAdapters.scrcpy.startStream(selectedDevice?.endpoint ?? 'unknown', {
+        maxSize: Number(maxSize) || 1280,
+        maxFps: Number(maxFps) || 60,
+        bitRateMbps: Number(bitrateMbps) || 8,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'scrcpy bridge unavailable.';
+      setMirrorError(msg);
+      logReport({
+        module: 'Device Lab',
+        summary: `Attempted scrcpy start (${maxSize}px @ ${maxFps}fps) — disconnected`,
+        duration: '0.0s',
+        status: 'Failed',
+        environment: 'Browser sandbox',
+      });
+    }
+  };
+
+  const handleCreateDevice = (e: React.FormEvent) => {
+    e.preventDefault();
+    const check = validateDeviceInput({ label, model, endpoint });
+    if (!check.valid) {
+      setFormError(check.error ?? 'Invalid device profile.');
+      return;
+    }
+    setFormError(null);
+    const next: Omit<AndroidDeviceRecord, 'id'> = {
+      label: label.trim(),
+      manufacturer: manufacturer.trim() || 'Android',
+      model: model.trim(),
+      androidVersion: androidVersion.trim() || 'Android 15',
+      sdkInt: 35,
+      serial: transport === 'usb' ? endpoint.trim() : 'unpaired-wifi',
+      transport,
+      endpoint: endpoint.trim(),
+      screenResolution: 'Unreported (offline)',
+      dpi: 'Unreported',
+      abi: 'arm64-v8a',
+      connectionState: transport === 'wifi-tls' ? 'disconnected' : 'unpaired',
+      notes: notes.trim() || `Planned ${transport === 'wifi-tls' ? 'Wi-Fi TLS' : 'USB'} target configured in Device Lab.`,
+      isDemo: false,
+    };
+    addDevice(next);
+    setLabel('');
+    setModel('');
+    setEndpoint('');
+    setNotes('');
+    setShowAddForm(false);
+  };
+
+  const tabs: Array<{ id: DeviceTab; label: string; icon: React.ReactNode }> = [
+    { id: 'inventory', label: 'Inventory & Connections', icon: <Smartphone className="h-3.5 w-3.5" aria-hidden="true" /> },
+    { id: 'mirroring', label: 'Screen Mirroring', icon: <Monitor className="h-3.5 w-3.5" aria-hidden="true" /> },
+    { id: 'screenshots', label: 'Screenshots', icon: <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" /> },
+    { id: 'logcat', label: 'Logcat Buffer', icon: <ScrollText className="h-3.5 w-3.5" aria-hidden="true" /> },
+    { id: 'adapters', label: 'ADB / scrcpy Adapters', icon: <PlugZap className="h-3.5 w-3.5" aria-hidden="true" /> },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Device Lab"
+        subtitle="Android device inventory, USB and wireless TLS connection profiles, scrcpy mirroring controls, screenshot frames, and bounded logcat viewer for your OPPO companion device."
+        demoNotice="No real Android device, ADB daemon, or scrcpy stream is connected in browser preview. Demo logs and screenshot placeholders are clearly labelled."
+        actions={
+          <>
+            <SecondaryButton onClick={() => void handleProbeAdb()}>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Probe ADB Bridge
+            </SecondaryButton>
+            <PrimaryButton
+              onClick={() => {
+                setTab('inventory');
+                setShowAddForm((prev) => !prev);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Add Device Profile
+            </PrimaryButton>
+          </>
+        }
+      />
+
+      {/* Summary strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-[#1F2330] rounded-lg border border-[#1F2330] overflow-hidden">
+        <div className="bg-[#12141C] px-4 py-3">
+          <p className="text-[11px] uppercase tracking-wider text-[#7F879E]">Live Connected</p>
+          <p className="mt-1 text-lg font-semibold font-mono text-[#E8EAF2]">0</p>
+          <p className="text-[11px] text-[#7F879E]">Browser sandbox mode</p>
+        </div>
+        <div className="bg-[#12141C] px-4 py-3">
+          <p className="text-[11px] uppercase tracking-wider text-[#7F879E]">Saved Profiles</p>
+          <p className="mt-1 text-lg font-semibold font-mono text-[#E8EAF2]">{state.devices.length}</p>
+          <p className="text-[11px] text-[#7F879E]">USB &amp; Wi-Fi TLS slots</p>
+        </div>
+        <div className="bg-[#12141C] px-4 py-3">
+          <p className="text-[11px] uppercase tracking-wider text-[#7F879E]">ADB / scrcpy</p>
+          <p className="mt-1.5">
+            <StatusText tone="danger" label="Disconnected" />
+          </p>
+          <p className="text-[11px] text-[#7F879E] mt-0.5">Tauri 2 host required</p>
+        </div>
+        <div className="bg-[#12141C] px-4 py-3">
+          <p className="text-[11px] uppercase tracking-wider text-[#7F879E]">Logcat Entries</p>
+          <p className="mt-1 text-lg font-semibold font-mono text-[#E8EAF2]">{state.deviceLogs.length}</p>
+          <p className="text-[11px] text-[#D99B26]">Demo sample buffer</p>
+        </div>
+      </div>
+
+      {probeError && (
+        <div className="rounded-md border border-[#D99B26]/40 bg-[#D99B26]/10 px-4 py-3 text-xs text-[#E8EAF2]">
+          <strong className="text-[#D99B26]">ADB Probe Result:</strong> {probeError}
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div
+        className="flex items-center gap-1 overflow-x-auto border-b border-[#1F2330] pb-px"
+        role="tablist"
+        aria-label="Device Lab sections"
+      >
+        {tabs.map((item) => (
+          <button
+            key={item.id}
+            role="tab"
+            type="button"
+            aria-selected={tab === item.id}
+            onClick={() => setTab(item.id)}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              tab === item.id
+                ? 'border-[#7C6EF2] text-[#E8EAF2]'
+                : 'border-transparent text-[#7F879E] hover:text-[#E8EAF2]'
+            }`}
+          >
+            {item.icon}
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'inventory' && (
+        <div className="space-y-5">
+          {showAddForm && (
+            <Panel>
+              <PanelHeader title="Register USB or Wireless Device Profile" subtitle="Stored locally in workspace — does not pair or connect automatically." />
+              <form onSubmit={handleCreateDevice} className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label htmlFor="dev-label" className="text-xs text-[#A4ABBF]">Profile Label *</label>
+                  <input
+                    id="dev-label"
+                    value={label}
+                    onChange={(e) => setLabel(e.target.value)}
+                    placeholder="e.g. OPPO Find X8 Lab"
+                    className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] focus:border-[#7C6EF2] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="dev-model" className="text-xs text-[#A4ABBF]">Model *</label>
+                  <input
+                    id="dev-model"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="e.g. CPH2651"
+                    className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] focus:border-[#7C6EF2] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="dev-mfg" className="text-xs text-[#A4ABBF]">Manufacturer</label>
+                  <input
+                    id="dev-mfg"
+                    value={manufacturer}
+                    onChange={(e) => setManufacturer(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] focus:border-[#7C6EF2] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="dev-transport" className="text-xs text-[#A4ABBF]">Transport</label>
+                  <select
+                    id="dev-transport"
+                    value={transport}
+                    onChange={(e) => setTransport(e.target.value as 'usb' | 'wifi-tls')}
+                    className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] focus:border-[#7C6EF2] focus:outline-none"
+                  >
+                    <option value="usb">USB</option>
+                    <option value="wifi-tls">Wi-Fi TLS (adb pair)</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="dev-endpoint" className="text-xs text-[#A4ABBF]">
+                    {transport === 'usb' ? 'USB Serial *' : 'Host:Port *'}
+                  </label>
+                  <input
+                    id="dev-endpoint"
+                    value={endpoint}
+                    onChange={(e) => setEndpoint(e.target.value)}
+                    placeholder={transport === 'usb' ? 'e.g. 8A4F2C10' : 'e.g. 192.168.1.42:5555'}
+                    className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs font-mono text-[#E8EAF2] focus:border-[#7C6EF2] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="dev-os" className="text-xs text-[#A4ABBF]">OS Version</label>
+                  <input
+                    id="dev-os"
+                    value={androidVersion}
+                    onChange={(e) => setAndroidVersion(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] focus:border-[#7C6EF2] focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label htmlFor="dev-notes" className="text-xs text-[#A4ABBF]">Notes</label>
+                  <input
+                    id="dev-notes"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Pairing checklist, udev vendor ID, or LAN subnet notes"
+                    className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2] focus:border-[#7C6EF2] focus:outline-none"
+                  />
+                </div>
+                {formError && (
+                  <p className="sm:col-span-2 lg:col-span-3 text-xs text-[#D9534F]">{formError}</p>
+                )}
+                <div className="sm:col-span-2 lg:col-span-3 flex items-center gap-2">
+                  <PrimaryButton type="submit">Save Device Profile</PrimaryButton>
+                  <SecondaryButton onClick={() => setShowAddForm(false)}>Cancel</SecondaryButton>
+                </div>
+              </form>
+            </Panel>
+          )}
+
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_360px]">
+            <Panel>
+              <PanelHeader title="Device Inventory" subtitle="Select a profile to inspect connection parameters" />
+              <div className="divide-y divide-[#1F2330]">
+                {state.devices.map((dev) => (
+                  <div
+                    key={dev.id}
+                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3.5 transition-colors ${
+                      selectedDevice?.id === dev.id ? 'bg-[#171A26]' : 'hover:bg-[#171A24]/50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDeviceId(dev.id)}
+                      className="flex-1 text-left cursor-pointer min-w-0"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        {dev.transport === 'wifi-tls' ? (
+                          <Wifi className="h-3.5 w-3.5 text-[#5A8BE0] shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Smartphone className="h-3.5 w-3.5 text-[#A297F9] shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="text-sm font-medium text-[#E8EAF2]">{dev.label}</span>
+                        <StatusText
+                          tone={dev.isDemo ? 'warning' : 'info'}
+                          label={dev.isDemo ? 'Demo slot' : 'Operator profile'}
+                        />
+                      </div>
+                      <p className="mt-1 text-xs font-mono text-[#7F879E] break-all">
+                        {dev.manufacturer} {dev.model} · {dev.transport === 'wifi-tls' ? 'Wi-Fi TLS' : 'USB'} · {dev.endpoint}
+                      </p>
+                    </button>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <StatusText
+                        tone={dev.connectionState === 'not-configured' ? 'warning' : 'danger'}
+                        label={dev.connectionState === 'unpaired' ? 'Unpaired' : dev.connectionState === 'not-configured' ? 'Not configured' : 'Disconnected'}
+                      />
+                      {!dev.isDemo && (
+                        <button
+                          type="button"
+                          onClick={() => removeDevice(dev.id)}
+                          aria-label={`Remove ${dev.label}`}
+                          className="text-[#7F879E] hover:text-[#D9534F] cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+
+            {selectedDevice && (
+              <Panel>
+                <PanelHeader title="Device Details" subtitle={selectedDevice.label} />
+                <dl className="divide-y divide-[#1F2330] text-xs">
+                  {[
+                    ['Manufacturer', selectedDevice.manufacturer],
+                    ['Model', selectedDevice.model],
+                    ['OS / API', `${selectedDevice.androidVersion} (API ${selectedDevice.sdkInt})`],
+                    ['ABI', selectedDevice.abi],
+                    ['Transport', selectedDevice.transport === 'wifi-tls' ? 'Wi-Fi TLS' : 'USB'],
+                    ['Endpoint', selectedDevice.endpoint],
+                    ['Bridge state', selectedDevice.connectionState],
+                  ].map(([k, v]) => (
+                    <div key={k} className="grid grid-cols-[110px_1fr] gap-2 px-5 py-2.5">
+                      <dt className="text-[#7F879E]">{k}</dt>
+                      <dd className="font-mono text-[#E8EAF2] break-all">{v}</dd>
+                    </div>
+                  ))}
+                  <div className="px-5 py-3 text-[#7F879E] leading-relaxed">{selectedDevice.notes}</div>
+                </dl>
+              </Panel>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'mirroring' && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_320px]">
+          <Panel>
+            <PanelHeader
+              title="scrcpy Mirroring Viewport"
+              subtitle={selectedDevice ? `Target: ${selectedDevice.label}` : 'No target selected'}
+            />
+            <div className="p-6 flex flex-col items-center justify-center">
+              <div className="w-full max-w-[260px] aspect-[9/19] rounded-2xl border border-[#2B3042] bg-[#0B0C12] flex flex-col items-center justify-center p-6 text-center">
+                <Monitor className="h-8 w-8 text-[#636B82] mb-3" aria-hidden="true" />
+                <p className="text-xs font-medium text-[#E8EAF2]">Stream Disconnected</p>
+                <p className="mt-1.5 text-[11px] text-[#7F879E] leading-relaxed">
+                  Real video decoding requires local <span className="font-mono">scrcpy</span> via the Fedora-native Tauri 2 host.
+                </p>
+              </div>
+              {mirrorError && (
+                <p className="mt-4 max-w-md text-center text-xs text-[#D99B26]">{mirrorError}</p>
+              )}
+            </div>
+          </Panel>
+
+          <Panel>
+            <PanelHeader title="Stream Configuration" subtitle="Prepared for ScrcpyBridge contract" />
+            <div className="space-y-4 p-5 text-xs">
+              <div>
+                <label htmlFor="scrcpy-size" className="text-[#A4ABBF]">Max Resolution (px)</label>
+                <select
+                  id="scrcpy-size"
+                  value={maxSize}
+                  onChange={(e) => setMaxSize(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2]"
+                >
+                  <option value="1024">1024</option>
+                  <option value="1280">1280 (Recommended)</option>
+                  <option value="1600">1600</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="scrcpy-fps" className="text-[#A4ABBF]">Max Frame Rate</label>
+                <select
+                  id="scrcpy-fps"
+                  value={maxFps}
+                  onChange={(e) => setMaxFps(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs text-[#E8EAF2]"
+                >
+                  <option value="30">30 fps</option>
+                  <option value="60">60 fps</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="scrcpy-bitrate" className="text-[#A4ABBF]">Video Bitrate (Mbps)</label>
+                <input
+                  id="scrcpy-bitrate"
+                  type="number"
+                  min={2}
+                  max={24}
+                  value={bitrateMbps}
+                  onChange={(e) => setBitrateMbps(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-[#2B3042] bg-[#0F1118] px-3 py-2 text-xs font-mono text-[#E8EAF2]"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-[#A4ABBF] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={stayAwake}
+                  onChange={(e) => setStayAwake(e.target.checked)}
+                  className="accent-[#7C6EF2]"
+                />
+                Keep screen awake during USB sessions
+              </label>
+              <PrimaryButton className="w-full" onClick={() => void handleStartScrcpy()}>
+                Start scrcpy Stream
+              </PrimaryButton>
+            </div>
+          </Panel>
+        </div>
+      )}
+
+      {tab === 'screenshots' && (
+        <Panel>
+          <PanelHeader
+            title="Captured Screenshots"
+            subtitle="Demo placeholder frames — live screencap requires connected ADB bridge."
+            action={
+              <SecondaryButton onClick={() => void handleProbeAdb()}>
+                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                Capture Frame (ADB)
+              </SecondaryButton>
+            }
+          />
+          <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
+            {state.deviceScreenshots.map((shot) => (
+              <div key={shot.id} className="rounded-lg border border-[#1F2330] bg-[#0D0F16] overflow-hidden">
+                <div className="aspect-[16/10] bg-[#12151F] border-b border-[#1F2330] flex flex-col items-center justify-center p-4 text-center">
+                  <ImageIcon className="h-6 w-6 text-[#636B82]" aria-hidden="true" />
+                  <p className="mt-2 text-[11px] font-mono text-[#D99B26]">DEMO PLACEHOLDER</p>
+                  <p className="mt-0.5 text-[11px] text-[#7F879E]">{shot.resolution}</p>
+                </div>
+                <div className="p-3.5">
+                  <p className="text-xs font-medium text-[#E8EAF2]">{shot.label}</p>
+                  <p className="mt-1 text-[11px] text-[#7F879E]">{shot.capturedAt}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+
+      {tab === 'logcat' && (
+        <Panel>
+          <PanelHeader
+            title="Logcat Buffer (Demo Sample)"
+            subtitle="Bounded preview of Android logcat filtering — live tail requires native ADB."
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Filter logs by device"
+                  value={logDeviceFilter}
+                  onChange={(e) => setLogDeviceFilter(e.target.value)}
+                  className="rounded-md border border-[#2B3042] bg-[#0F1118] px-2.5 py-1.5 text-xs text-[#E8EAF2]"
+                >
+                  <option value="All">All devices</option>
+                  {state.devices.map((d) => (
+                    <option key={d.id} value={d.id}>{d.label}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter logs by level"
+                  value={logLevelFilter}
+                  onChange={(e) => setLogLevelFilter(e.target.value as DeviceLogEntry['level'] | 'All')}
+                  className="rounded-md border border-[#2B3042] bg-[#0F1118] px-2.5 py-1.5 text-xs text-[#E8EAF2]"
+                >
+                  <option value="All">All levels</option>
+                  <option value="D">Debug (D)</option>
+                  <option value="I">Info (I)</option>
+                  <option value="W">Warning (W)</option>
+                  <option value="E">Error (E)</option>
+                </select>
+                <input
+                  type="search"
+                  value={logQuery}
+                  onChange={(e) => setLogQuery(e.target.value)}
+                  placeholder="Search tag or message…"
+                  aria-label="Search logcat entries"
+                  className="w-44 rounded-md border border-[#2B3042] bg-[#0F1118] px-2.5 py-1.5 text-xs text-[#E8EAF2] placeholder:text-[#636B82]"
+                />
+              </div>
+            }
+          />
+          <div className="divide-y divide-[#1F2330] font-mono text-[11px] bg-[#0D0F16] overflow-x-auto">
+            {filteredLogs.length === 0 ? (
+              <p className="px-5 py-8 text-xs font-sans text-[#7F879E]">No log entries match your filters.</p>
+            ) : (
+              filteredLogs.map((entry) => (
+                <div key={entry.id} className="grid grid-cols-[84px_28px_130px_1fr] gap-3 px-5 py-2 min-w-[600px]">
+                  <span className="text-[#636B82]">{entry.timestamp}</span>
+                  <span
+                    className={
+                      entry.level === 'E'
+                        ? 'text-[#D9534F] font-semibold'
+                        : entry.level === 'W'
+                          ? 'text-[#D99B26] font-semibold'
+                          : entry.level === 'I'
+                            ? 'text-[#5A8BE0]'
+                            : 'text-[#7F879E]'
+                    }
+                  >
+                    {entry.level}
+                  </span>
+                  <span className="text-[#A297F9] truncate">{entry.tag}</span>
+                  <span className="text-[#D1D6E6] break-words">{entry.message}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </Panel>
+      )}
+
+      {tab === 'adapters' && (
+        <Panel>
+          <PanelHeader
+            title="Device Bridge Adapters"
+            subtitle="Replaceable TypeScript contracts prepared for Fedora Tauri 2 Rust invoke() backends."
+          />
+          <div className="divide-y divide-[#1F2330]">
+            {adapterRows.map((bridge) => (
+              <div key={bridge.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-sm font-medium text-[#E8EAF2]">{bridge.name}</span>
+                    <StatusText tone="danger" label="Disconnected" />
+                  </div>
+                  <p className="mt-1 font-mono text-[11px] text-[#636B82]">{bridge.binaryHint}</p>
+                  <p className="mt-1 text-xs text-[#7F879E]">{bridge.detail}</p>
+                </div>
+                <SecondaryButton onClick={() => void handleProbeAdb()}>
+                  <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
+                  Probe Bridge
+                </SecondaryButton>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+    </div>
+  );
+}

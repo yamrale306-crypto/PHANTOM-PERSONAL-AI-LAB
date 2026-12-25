@@ -1,0 +1,6 @@
+{
+  "name": "PHANTOM",
+  "description": "Private personal AI Engineering, Reverse Engineering, Automation and Cybersecurity Lab. Think. Plan. Execute. Verify.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
