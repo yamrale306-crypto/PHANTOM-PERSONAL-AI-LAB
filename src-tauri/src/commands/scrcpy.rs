@@ -4,12 +4,14 @@ use crate::errors::PhantomResult;
 use crate::models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::AppHandle;
 
 use lazy_static::lazy_static;
+use libc;
 
 /* ------------------------------------------------------------------ */
 /* Session lifecycle states                                           */
@@ -260,7 +262,19 @@ pub async fn scrcpy_start(
 
     let arg_refs: Vec<&str> = owned_args.iter().map(|s| s.as_str()).collect();
 
-    let child = std::process::Command::new("scrcpy")
+    // Place scrcpy in its own process group (PGID == scrcpy PID) so that
+    // termination signals only this isolated group.
+    let mut scrcpy_cmd = std::process::Command::new("scrcpy");
+    unsafe {
+        scrcpy_cmd.pre_exec(move || {
+            // SAFETY: setpgid(0, 0) puts the calling process (scrcpy) into
+            // a new process group whose group ID is its own PID.
+            let _ = unsafe { libc::setpgid(0, 0) };
+            Ok(())
+        });
+    }
+
+    let child = scrcpy_cmd
         .args(&arg_refs)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

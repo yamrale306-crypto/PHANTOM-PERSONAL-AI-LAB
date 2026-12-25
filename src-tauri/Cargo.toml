@@ -45,6 +45,11 @@ zip = "0.6"
 # SHA-1 checksums for APK import
 sha1 = "0.10"
 
+# libc — used only for setpgid() so each supervised child runs in its own
+# isolated process group, so termination can never signal Phantom itself or
+# unrelated processes sharing Phantom's group.
+libc = "0.2"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -2296,6 +2296,7 @@ dependencies = [
  "hex",
  "hostname",
  "lazy_static",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

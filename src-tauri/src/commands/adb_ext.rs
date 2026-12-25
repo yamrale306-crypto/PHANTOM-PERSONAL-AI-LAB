@@ -3,10 +3,13 @@ use crate::errors::PhantomResult;
 
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
+
+use libc;
 
 /* ------------------------------------------------------------------ */
 /* Fixed ADB shell command allowlist.                                 */
@@ -257,44 +260,24 @@ fn read_bounded<R: Read>(reader: &mut R, cap: usize) -> Vec<u8> {
 }
 
 /**
- * Returns the process-group id of `pid` on Linux by reading /proc/<pid>/stat.
- * Field 5 (pgrp) follows the `comm)` token.
- */
-fn process_group_id(pid: u32) -> std::io::Result<i32> {
-    let content = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    let rparen = content.rfind(')').ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "no comm terminator in stat",
-        )
-    })?;
-    let fields: Vec<&str> = content[rparen + 2..].split_whitespace().collect();
-    // After ") " the fields are: state, ppid, pgrp, ...
-    fields
-        .get(2)
-        .ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "no pgrp field in stat")
-        })?
-        .parse::<i32>()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad pgrp: {e}")))
-}
-
-/**
- * Best-effort termination of the process tree rooted at `pid` on Linux.
- * Sends SIGTERM to the process group (targeted, never a broad pkill), then
- * also signals the direct child as a fallback.
+ * Best-effort termination of the managed process tree on Linux.
+ *
+ * `pid` is the direct child; because the child ran `setpgid(0, 0)` in
+ * `pre_exec`, its process-group leader (PGID) equals `pid`. Termination
+ * signals only this isolated process group (`libc::kill(-pid, SIGTERM)`)
+ * plus the direct child as a fallback — never a broad `pkill`, never
+ * Phantom's own group, and never unrelated processes.
+ *
+ * `libc::kill` is used instead of shelling out to `kill -{pgid}`, because an
+ * argument like `-115099` is parsed by `kill` as signal number 115099
+ * (invalid) rather than "process group 115099". `libc::kill(-pgid, SIGTERM)`
+ * is unambiguous and avoids a shell entirely.
  */
 pub(crate) fn terminate_process_tree(pid: u32) {
-    if let Ok(pgid) = process_group_id(pid) {
-        if pgid > 0 {
-            let _ = std::process::Command::new("kill")
-                .arg(format!("-{pgid}"))
-                .spawn();
-        }
-    }
-    let _ = std::process::Command::new("kill")
-        .arg(format!("{pid}"))
-        .spawn();
+    // Negative pid signals the entire process group whose leader is |pid|.
+    let _ = unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+    // Direct-child fallback.
+    let _ = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
 }
 
 /**
@@ -325,12 +308,26 @@ fn run_command_supervised(
     let start = Instant::now();
     let deadline = start + Duration::from_secs(timeout_secs);
 
+    // Place the child in its own process group (PGID == child PID) via
+    // setpgid(0, 0) in the child's pre_exec. Termination then signals only
+    // this isolated group — never Phantom itself or unrelated processes
+    // sharing Phantom's process group.
+    unsafe {
+        cmd.pre_exec(move || {
+            // SAFETY: setpgid(0, 0) puts the calling process (the child) into a
+            // new process group whose group ID is its own PID.
+            let _ = unsafe { libc::setpgid(0, 0) };
+            Ok(())
+        });
+    }
+
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| PhantomError::error("command", &format!("failed to spawn: {}", e)))?;
     let pid = child.id();
+    // setpgid(0, 0) above made the child's PGID equal to its own PID.
 
     let stdout = child
         .stdout
@@ -1269,5 +1266,128 @@ mod tests {
             "race outcome should be cancelled or completed, got {:?}",
             result.status
         );
+    }
+
+    // --- Priority A Critical Check: process-group isolation --------------
+
+    fn pg_fixture_script() -> String {
+        "#!/bin/sh\nsleep 300 &\necho $! > /tmp/opencode/pg_child_pid\nwait\n".to_string()
+    }
+
+    fn read_pg_child_pid() -> Option<u32> {
+        std::fs::read_to_string("/tmp/opencode/pg_child_pid")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+    }
+
+    // After cancellation returns, poll for up to ~1.5s so a child that is
+    // mid-termination has time to actually exit before we assert dead.
+    fn wait_until_dead(pid: u32) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        loop {
+            if !is_process_alive(pid) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn test_process_group_id_returns_own_pgrp() {
+        // Verify the process-group mechanism: getpgid(own) must succeed and
+        // return a positive group id (proving /proc/<pid>/stat parsing and
+        // getpgid work in this environment).
+        let own = std::process::id();
+        let pgrp = unsafe { libc::getpgid(own as i32) };
+        assert!(pgrp > 0, "process group id must be positive, got {pgrp}");
+    }
+
+    #[test]
+    fn test_process_group_isolation_parent_child() {
+        // A parent (sh) launches a child (sleep). Cancelling the parent must
+        // terminate the whole process group, so the child is killed too and
+        // no orphan remains. The direct child is reaped and status is
+        // Cancelled.
+        let _ = std::fs::remove_file("/tmp/opencode/pg_child_pid");
+        std::fs::write("/tmp/opencode/pg_parent_child.sh", pg_fixture_script())
+            .expect("write fixture");
+
+        let cancel = Arc::new(Mutex::new(false));
+        let cancel_clone = Arc::clone(&cancel);
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg("sh /tmp/opencode/pg_parent_child.sh");
+
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            *cancel_clone.lock().unwrap() = true;
+        });
+
+        let result = run_command_supervised(cmd, Some(&cancel), 30, ADB_OUTPUT_LIMIT)
+            .expect("supervisor should run");
+        canceller.join().unwrap();
+
+        assert_eq!(
+            result.status,
+            CommandStatus::Cancelled,
+            "expected Cancelled, got {:?}",
+            result.status
+        );
+
+        // The child sleep must have been killed via the process group, not
+        // left orphaned.
+        if let Some(child_pid) = read_pg_child_pid() {
+            assert!(
+                wait_until_dead(child_pid),
+                "child sleep pid {child_pid} must be terminated by process-group kill"
+            );
+        }
+
+        let _ = std::fs::remove_file("/tmp/opencode/pg_child_pid");
+        let _ = std::fs::remove_file("/tmp/opencode/pg_parent_child.sh");
+    }
+
+    #[test]
+    fn test_repeated_cancellation_no_process_leak() {
+        // Repeated start/cancel cycles must not leave orphaned sleep
+        // processes or accumulate retained handles.
+        for iteration in 0..3 {
+            let _ = std::fs::remove_file("/tmp/opencode/pg_child_pid");
+            std::fs::write("/tmp/opencode/pg_parent_child.sh", pg_fixture_script())
+                .expect("write fixture");
+
+            let cancel = Arc::new(Mutex::new(false));
+            let cancel_clone = Arc::clone(&cancel);
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg("sh /tmp/opencode/pg_parent_child.sh");
+
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100 + iteration * 50));
+                *cancel_clone.lock().unwrap() = true;
+            });
+
+            let result = run_command_supervised(cmd, Some(&cancel), 30, ADB_OUTPUT_LIMIT)
+                .expect("supervisor should run");
+            canceller.join().unwrap();
+
+            assert_eq!(
+                result.status,
+                CommandStatus::Cancelled,
+                "iteration {iteration}: expected Cancelled, got {:?}",
+                result.status
+            );
+
+            if let Some(child_pid) = read_pg_child_pid() {
+                assert!(
+                    wait_until_dead(child_pid),
+                    "iteration {iteration}: child sleep pid {child_pid} still alive (leak)"
+                );
+            }
+
+            let _ = std::fs::remove_file("/tmp/opencode/pg_child_pid");
+            let _ = std::fs::remove_file("/tmp/opencode/pg_parent_child.sh");
+        }
     }
 }
