@@ -84,9 +84,9 @@ export function SettingsView() {
                   onChange={(e) => setDefaultModel(e.target.value)}
                   className="w-full rounded-md border border-[#2B3042] bg-[#0A0B0F] px-3 py-2 text-sm text-[#E8EAF2] focus:border-[#7C6EF2] focus:outline-none"
                 >
-                  <option value="gemini-helium">gemini-helium</option>
-                  <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                  <option value="nvidia/nemotron-3.5-super-vl-120b-a12b">
+                    nvidia/nemotron-3.5-super-vl-120b-a12b
+                  </option>
                 </select>
               </div>
             </div>
@@ -222,7 +222,7 @@ export function SettingsView() {
               </div>
               <div className="flex items-center justify-between gap-4 mb-3">
                 <span className="text-[#7F879E]">Cloud AI provider</span>
-                <span className="font-mono text-[#E8EAF2]">Google Gemini (server-side)</span>
+                <span className="font-mono text-[#E8EAF2]">NVIDIA Build API (server-side)</span>
               </div>
               <div className="flex items-center justify-between gap-4">
                 <span className="text-[#7F879E]">Cloud AI configured</span>

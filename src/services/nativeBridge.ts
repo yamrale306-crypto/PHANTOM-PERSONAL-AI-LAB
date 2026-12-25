@@ -191,6 +191,188 @@ export interface PhantomEvent {
 }
 
 /* ------------------------------------------------------------------ */
+/* Extended ADB device control models                                 */
+/* ------------------------------------------------------------------ */
+
+export interface DevicePropertyRequest {
+  serial: string;
+  keys: string[];
+}
+
+export interface PropertyEntry {
+  key: string;
+  value: string;
+}
+
+export interface DevicePropertyResponse {
+  serial: string;
+  properties: PropertyEntry[];
+}
+
+export interface AdbShellRequest {
+  serial: string;
+  command: string;
+  args: string[];
+}
+
+export interface AdbShellResponse {
+  stdout: string;
+  stderr: string;
+  exit_code: number;
+}
+
+export interface AdbScreenshotRequest {
+  serial: string;
+}
+
+export interface AdbScreenshotResponse {
+  serial: string;
+  png_base64: string;
+  size_bytes: number;
+  captured_at: string;
+}
+
+export interface AdbInstallRequest {
+  serial: string;
+  apk_path: string;
+}
+
+export interface AdbInstallResponse {
+  serial: string;
+  package_name: string | null;
+  success: boolean;
+  output: string;
+}
+
+export interface AdbPackageListRequest {
+  serial: string;
+}
+
+export interface AdbPackageListResponse {
+  serial: string;
+  packages: string[];
+}
+
+export interface AdbLaunchRequest {
+  serial: string;
+  package: string;
+  activity?: string;
+}
+
+export interface AdbLaunchResponse {
+  serial: string;
+  package: string;
+  success: boolean;
+  output: string;
+}
+
+export interface AdbStopRequest {
+  serial: string;
+  package: string;
+}
+
+export interface AdbStopResponse {
+  serial: string;
+  package: string;
+  success: boolean;
+  output: string;
+}
+
+export interface AdbTapRequest {
+  serial: string;
+  x: number;
+  y: number;
+}
+
+export interface AdbTapResponse {
+  serial: string;
+  x: number;
+  y: number;
+  success: boolean;
+}
+
+export interface AdbSwipeRequest {
+  serial: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  duration_ms?: number;
+}
+
+export interface AdbSwipeResponse {
+  serial: string;
+  success: boolean;
+}
+
+export interface AdbInputTextRequest {
+  serial: string;
+  text: string;
+}
+
+export interface AdbInputTextResponse {
+  serial: string;
+  success: boolean;
+}
+
+export interface AdbKeyEventRequest {
+  serial: string;
+  keycode: number;
+}
+
+export interface AdbKeyEventResponse {
+  serial: string;
+  keycode: number;
+  success: boolean;
+}
+
+export interface AdbLogcatRequest {
+  serial: string;
+  lines?: number;
+  priority?: string;
+  package?: string;
+}
+
+export interface AdbLogcatResponse {
+  serial: string;
+  entries: string[];
+}
+
+/* ------------------------------------------------------------------ */
+/* scrcpy models                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface ScrcpyStartRequest {
+  serial: string;
+  max_size?: number;
+  max_fps?: number;
+  bit_rate_mbps?: number;
+  stay_awake?: boolean;
+}
+
+export interface ScrcpyStartResponse {
+  session_id: string;
+  serial: string;
+  pid: number;
+}
+
+export interface ScrcpyStopRequest {
+  session_id: string;
+}
+
+export interface ScrcpyStopResponse {
+  session_id: string;
+  stopped: boolean;
+}
+
+export interface ScrcpySessionInfo {
+  session_id: string;
+  serial: string;
+  pid: number;
+  started_at: string;
+}
+
+/* ------------------------------------------------------------------ */
 /* Native command wrappers                                            */
 /* ------------------------------------------------------------------ */
 
@@ -235,6 +417,167 @@ export async function getToolHealth(toolId: string): Promise<ToolHealth> {
  */
 export async function getAdbDiscovery(): Promise<AdbDiscoveryResult> {
   return invoke<AdbDiscoveryResult>('get_adb_discovery');
+}
+
+/* ------------------------------------------------------------------ */
+/* Extended ADB device control command wrappers                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * get_device_properties — read Android system properties from a device.
+ */
+export async function getDeviceProperties(
+  req: DevicePropertyRequest,
+): Promise<DevicePropertyResponse> {
+  return invoke<DevicePropertyResponse>(
+    'get_device_properties',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_shell — execute a fixed allowlisted shell command on the device.
+ */
+export async function adbShell(req: AdbShellRequest): Promise<AdbShellResponse> {
+  return invoke<AdbShellResponse>(
+    'adb_shell',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_screenshot — capture a device screenshot as base64 PNG.
+ */
+export async function adbScreenshot(
+  req: AdbScreenshotRequest,
+): Promise<AdbScreenshotResponse> {
+  return invoke<AdbScreenshotResponse>(
+    'adb_screenshot',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_install — install an APK to the connected device.
+ */
+export async function adbInstall(req: AdbInstallRequest): Promise<AdbInstallResponse> {
+  return invoke<AdbInstallResponse>(
+    'adb_install',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_list_packages — list installed packages on the device.
+ */
+export async function adbListPackages(
+  req: AdbPackageListRequest,
+): Promise<AdbPackageListResponse> {
+  return invoke<AdbPackageListResponse>(
+    'adb_list_packages',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_launch_app — launch an application on the device.
+ */
+export async function adbLaunchApp(req: AdbLaunchRequest): Promise<AdbLaunchResponse> {
+  return invoke<AdbLaunchResponse>(
+    'adb_launch_app',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_stop_app — force-stop an application on the device.
+ */
+export async function adbStopApp(req: AdbStopRequest): Promise<AdbStopResponse> {
+  return invoke<AdbStopResponse>(
+    'adb_stop_app',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_tap — tap at screen coordinates.
+ */
+export async function adbTap(req: AdbTapRequest): Promise<AdbTapResponse> {
+  return invoke<AdbTapResponse>(
+    'adb_tap',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_swipe — swipe from one point to another.
+ */
+export async function adbSwipe(req: AdbSwipeRequest): Promise<AdbSwipeResponse> {
+  return invoke<AdbSwipeResponse>(
+    'adb_swipe',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_input_text — input text to the device.
+ */
+export async function adbInputText(req: AdbInputTextRequest): Promise<AdbInputTextResponse> {
+  return invoke<AdbInputTextResponse>(
+    'adb_input_text',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_keyevent — send a keyevent (e.g., 3 = HOME, 4 = BACK).
+ */
+export async function adbKeyEvent(req: AdbKeyEventRequest): Promise<AdbKeyEventResponse> {
+  return invoke<AdbKeyEventResponse>(
+    'adb_keyevent',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * adb_logcat — retrieve logcat output with optional filters.
+ */
+export async function adbLogcat(req: AdbLogcatRequest): Promise<AdbLogcatResponse> {
+  return invoke<AdbLogcatResponse>(
+    'adb_logcat',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* scrcpy command wrappers                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * scrcpy_start — start screen mirroring for a device.
+ */
+export async function scrcpyStart(req: ScrcpyStartRequest): Promise<ScrcpyStartResponse> {
+  return invoke<ScrcpyStartResponse>(
+    'scrcpy_start',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * scrcpy_stop — stop an active mirroring session.
+ */
+export async function scrcpyStop(req: ScrcpyStopRequest): Promise<ScrcpyStopResponse> {
+  return invoke<ScrcpyStopResponse>(
+    'scrcpy_stop',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * scrcpyListSessions — list active mirroring sessions.
+ */
+export async function scrcpyListSessions(): Promise<ScrcpySessionInfo[]> {
+  return invoke<ScrcpySessionInfo[]>('scrcpy_list_sessions');
 }
 
 /* ------------------------------------------------------------------ */
@@ -332,6 +675,12 @@ export async function subscribeToPhantomEvents(
     'device/connected',
     'device/disconnected',
     'device/error',
+    'device/properties-read',
+    'device/screenshot-captured',
+    'device/apk-installed',
+    'device/apk-install-failed',
+    'device/mirroring-started',
+    'device/mirroring-stopped',
     'task/created',
     'task/started',
     'task/progress',

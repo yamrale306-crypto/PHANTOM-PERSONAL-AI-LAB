@@ -14,9 +14,9 @@ export function ModelGatewayView() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="AI Model Gateway"
-        subtitle="Cloud-only model routing catalogue and server-side integration status. Local LLM inference is disabled by design."
-        demoNotice="Usage counts shown below are clearly labelled demo estimates. No API credentials are exposed or editable in the browser."
+        title="NVIDIA Model Gateway"
+        subtitle="NVIDIA Build API model catalogue and server-side integration status. NVIDIA is the exclusive model provider. Local LLM inference is disabled by design."
+        demoNotice="No API credentials are exposed or editable in the browser. Configure NVIDIA_API_KEY server-side via Settings > Secrets."
         actions={
           <SecondaryButton onClick={() => void refreshCloudStatus()}>
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -85,9 +85,11 @@ export function ModelGatewayView() {
                 <th className="px-5 py-2.5 font-medium">Model</th>
                 <th className="px-4 py-2.5 font-medium">Provider</th>
                 <th className="px-4 py-2.5 font-medium">Tier</th>
+                <th className="px-4 py-2.5 font-medium">Input</th>
+                <th className="px-4 py-2.5 font-medium">Output</th>
+                <th className="px-4 py-2.5 font-medium">Capabilities</th>
                 <th className="px-4 py-2.5 font-medium">Availability</th>
-                <th className="px-4 py-2.5 font-medium text-right">Requests (Demo)</th>
-                <th className="px-5 py-2.5 font-medium text-right">Tokens (Demo)</th>
+                <th className="px-5 py-2.5 font-medium text-right">Configured</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1F2330]">
@@ -107,6 +109,15 @@ export function ModelGatewayView() {
                     <td className="px-4 py-3 text-[#A4ABBF] whitespace-nowrap">
                       {model.tier}
                     </td>
+                    <td className="px-4 py-3 text-[#A4ABBF]">
+                      {model.inputModalities?.join(', ') ?? 'text'}
+                    </td>
+                    <td className="px-4 py-3 text-[#A4ABBF]">
+                      {model.outputModalities?.join(', ') ?? 'text'}
+                    </td>
+                    <td className="px-4 py-3 text-[#A4ABBF]">
+                      {model.capabilities.join(', ')}
+                    </td>
                     <td className="px-4 py-3">
                       <StatusText
                         tone={
@@ -125,11 +136,8 @@ export function ModelGatewayView() {
                         }
                       />
                     </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums text-[#E8EAF2]">
-                      {model.demoRequests30d}
-                    </td>
-                    <td className="px-5 py-3 text-right font-mono tabular-nums text-[#A4ABBF]">
-                      {model.demoTokens30d}
+                    <td className="px-5 py-3 text-right font-mono tabular-nums text-[#E8EAF2]">
+                      {model.configured ? 'Yes' : 'No'}
                     </td>
                   </tr>
                 );

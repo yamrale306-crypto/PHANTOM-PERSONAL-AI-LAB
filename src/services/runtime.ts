@@ -1,8 +1,11 @@
 import type {
+  AgentRoleRouting,
   AssistantRequestPayload,
   AssistantResponsePayload,
   BridgeHealth,
   CloudAiStatusResponse,
+  NvidiaModelDescriptor,
+  NvidiaTestConnectionResult,
   PhantomRuntime,
 } from './contracts';
 import { demoAgentOrchestratorAdapter } from './agentOrchestrator';
@@ -146,11 +149,65 @@ async function sendAssistantMessage(
   };
 }
 
+async function nvidiaTestConnection(
+  model?: string,
+): Promise<NvidiaTestConnectionResult> {
+  const response = await fetch('/api/nvidia/test-connection', {
+    method: 'POST',
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ model }),
+  });
+  const data = await response.json().catch(() => ({})) as NvidiaTestConnectionResult;
+  if (!response.ok) {
+    throw new CloudGatewayError(
+      data.error || `NVIDIA connection test failed with HTTP ${response.status}`,
+      response.status,
+      data.code || 'NVIDIA_TEST_ERROR',
+    );
+  }
+  return data;
+}
+
+async function nvidiaFetchModels(): Promise<{
+  provider: string;
+  primaryModel: string;
+  models: NvidiaModelDescriptor[];
+}> {
+  const response = await fetch('/api/nvidia/models', {
+    headers: buildAuthHeaders(),
+  });
+  if (!response.ok) {
+    throw new CloudGatewayError(
+      `NVIDIA models endpoint returned HTTP ${response.status}`,
+      response.status,
+      'NVIDIA_MODELS_ERROR',
+    );
+  }
+  return (await response.json()) as { provider: string; primaryModel: string; models: NvidiaModelDescriptor[] };
+}
+
+async function nvidiaFetchAgentRouting(): Promise<{ routing: AgentRoleRouting[] }> {
+  const response = await fetch('/api/nvidia/agent-routing', {
+    headers: buildAuthHeaders(),
+  });
+  if (!response.ok) {
+    throw new CloudGatewayError(
+      `NVIDIA agent routing endpoint returned HTTP ${response.status}`,
+      response.status,
+      'NVIDIA_ROUTING_ERROR',
+    );
+  }
+  return (await response.json()) as { routing: AgentRoleRouting[] };
+}
+
 export const browserPhantomRuntime: PhantomRuntime = {
   host: 'browser-sandbox',
   cloudAi: {
     fetchStatus,
     sendAssistantMessage,
+    testConnection: nvidiaTestConnection,
+    fetchModels: nvidiaFetchModels,
+    fetchAgentRouting: nvidiaFetchAgentRouting,
   },
   orchestrator: demoAgentOrchestratorAdapter,
   bridges: DEFAULT_NATIVE_BRIDGES,
@@ -204,6 +261,9 @@ export async function buildTauriRuntime(): Promise<PhantomRuntime> {
         return (await response.json()) as CloudAiStatusResponse;
       },
       sendAssistantMessage,
+      testConnection: nvidiaTestConnection,
+      fetchModels: nvidiaFetchModels,
+      fetchAgentRouting: nvidiaFetchAgentRouting,
     },
     orchestrator: demoAgentOrchestratorAdapter,
     bridges,

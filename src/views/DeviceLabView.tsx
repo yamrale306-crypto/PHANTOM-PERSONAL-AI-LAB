@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Camera,
   Image as ImageIcon,
@@ -22,6 +22,15 @@ import {
 } from '../components/ui';
 import { filterDeviceLogs, validateDeviceInput } from '../state/engineeringLogic';
 import { browserEngineeringAdapters } from '../services/engineeringAdapters';
+import {
+  scrcpyStart,
+  scrcpyStop,
+  scrcpyListSessions,
+  adbScreenshot,
+  isTauriAvailable,
+  getDeviceProperties,
+  adaptAdbDevices,
+} from '../services/nativeBridge';
 import type { AndroidDeviceRecord, DeviceLogEntry } from '../state/types';
 
 type DeviceTab = 'inventory' | 'mirroring' | 'screenshots' | 'logcat' | 'adapters';
@@ -42,6 +51,13 @@ export function DeviceLabView() {
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(state.devices[0]?.id ?? '');
   const [probeError, setProbeError] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [nativeScreenshots, setNativeScreenshots] = useState<Array<{
+    id: string;
+    capturedAt: string;
+    sizeBytes: number;
+    pngBase64: string;
+  }>>([]);
+  const [scrcpySession, setScrcpySession] = useState<{ sessionId: string; serial: string; pid: number } | null>(null);
 
   // Add device form
   const [label, setLabel] = useState('');
@@ -96,26 +112,90 @@ export function DeviceLabView() {
     }
   };
 
-  const handleStartScrcpy = async () => {
+  const handleStartScrcpy = useCallback(async () => {
     setMirrorError(null);
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
     try {
-      await browserEngineeringAdapters.scrcpy.startStream(selectedDevice?.endpoint ?? 'unknown', {
-        maxSize: Number(maxSize) || 1280,
-        maxFps: Number(maxFps) || 60,
-        bitRateMbps: Number(bitrateMbps) || 8,
-      });
+      if (isTauriAvailable()) {
+        // Native Tauri path: launch scrcpy via Rust command
+        const session = await scrcpyStart({
+          serial: selectedDevice.serial,
+          max_size: Number(maxSize) || 1280,
+          max_fps: Number(maxFps) || 60,
+          bit_rate_mbps: Number(bitrateMbps) || 8,
+          stay_awake: true,
+        });
+        setScrcpySession({ sessionId: session.session_id, serial: session.serial, pid: session.pid });
+        notify(`scrcpy mirroring started for ${selectedDevice.label} (session ${session.session_id}).`, 'success');
+      } else {
+        // Browser sandbox: honestly report disconnected
+        await browserEngineeringAdapters.scrcpy.startStream(selectedDevice.endpoint, {
+          maxSize: Number(maxSize) || 1280,
+          maxFps: Number(maxFps) || 60,
+          bitRateMbps: Number(bitrateMbps) || 8,
+        });
+      }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'scrcpy bridge unavailable.';
+      const msg = err instanceof Error ? err.message : 'scrcpy start failed.';
       setMirrorError(msg);
       logReport({
         module: 'Device Lab',
-        summary: `Attempted scrcpy start (${maxSize}px @ ${maxFps}fps) — disconnected`,
+        summary: `Attempted scrcpy start (${maxSize}px @ ${maxFps}fps) — ${msg}`,
         duration: '0.0s',
         status: 'Failed',
-        environment: 'Browser sandbox',
+        environment: isTauriAvailable() ? 'Tauri native' : 'Browser sandbox',
       });
     }
-  };
+  }, [selectedDevice, maxSize, maxFps, bitrateMbps, notify, logReport]);
+
+  const handleCaptureScreenshot = useCallback(async () => {
+    if (!selectedDevice) {
+      setMirrorError('No device selected.');
+      return;
+    }
+    try {
+      if (isTauriAvailable()) {
+        const result = await adbScreenshot({ serial: selectedDevice.serial });
+        setNativeScreenshots((prev) => [
+          {
+            id: `shot-${Date.now()}`,
+            capturedAt: result.captured_at,
+            sizeBytes: result.size_bytes,
+            pngBase64: result.png_base64,
+          },
+          ...prev,
+        ].slice(0, 20));
+        notify(`Screenshot captured: ${result.size_bytes} bytes.`, 'success');
+      } else {
+        setMirrorError('Screenshot capture requires Tauri native host.');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Screenshot capture failed.';
+      setMirrorError(msg);
+      notify(`Screenshot failed: ${msg}`, 'warning');
+    }
+  }, [selectedDevice]);
+
+  const handleStopScrcpy = useCallback(async () => {
+    if (!scrcpySession) return;
+    try {
+      if (isTauriAvailable()) {
+        const result = await scrcpyStop({ session_id: scrcpySession.sessionId });
+        if (result.stopped) {
+          setScrcpySession(null);
+          notify(`scrcpy mirroring stopped for ${scrcpySession.serial}.`, 'info');
+        } else {
+          setMirrorError('No active scrcpy session to stop.');
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'scrcpy stop failed.';
+      setMirrorError(msg);
+    }
+  }, [scrcpySession]);
 
   const handleCreateDevice = (e: React.FormEvent) => {
     e.preventDefault();
@@ -436,13 +516,23 @@ export function DeviceLabView() {
               subtitle={selectedDevice ? `Target: ${selectedDevice.label}` : 'No target selected'}
             />
             <div className="p-6 flex flex-col items-center justify-center">
-              <div className="w-full max-w-[260px] aspect-[9/19] rounded-2xl border border-[#2B3042] bg-[#0B0C12] flex flex-col items-center justify-center p-6 text-center">
-                <Monitor className="h-8 w-8 text-[#636B82] mb-3" aria-hidden="true" />
-                <p className="text-xs font-medium text-[#E8EAF2]">Stream Disconnected</p>
-                <p className="mt-1.5 text-[11px] text-[#7F879E] leading-relaxed">
-                  Real video decoding requires local <span className="font-mono">scrcpy</span> via the Fedora-native Tauri 2 host.
-                </p>
-              </div>
+              {scrcpySession ? (
+                <div className="w-full max-w-[260px] aspect-[9/19] rounded-2xl border border-[#2EB872] bg-[#0B0C12] flex flex-col items-center justify-center p-6 text-center">
+                  <Monitor className="h-8 w-8 text-[#2EB872] mb-3" aria-hidden="true" />
+                  <p className="text-xs font-medium text-[#2EB872]">Stream Active</p>
+                  <p className="mt-1 text-[11px] text-[#7F879E] font-mono">
+                    {scrcpySession.serial} · PID {scrcpySession.pid}
+                  </p>
+                </div>
+              ) : (
+                <div className="w-full max-w-[260px] aspect-[9/19] rounded-2xl border border-[#2B3042] bg-[#0B0C12] flex flex-col items-center justify-center p-6 text-center">
+                  <Monitor className="h-8 w-8 text-[#636B82] mb-3" aria-hidden="true" />
+                  <p className="text-xs font-medium text-[#E8EAF2]">Stream Disconnected</p>
+                  <p className="mt-1.5 text-[11px] text-[#7F879E] leading-relaxed">
+                    Real video decoding requires local <span className="font-mono">scrcpy</span> via the Fedora-native Tauri 2 host.
+                  </p>
+                </div>
+              )}
               {mirrorError && (
                 <p className="mt-4 max-w-md text-center text-xs text-[#D99B26]">{mirrorError}</p>
               )}
@@ -498,9 +588,15 @@ export function DeviceLabView() {
                 />
                 Keep screen awake during USB sessions
               </label>
-              <PrimaryButton className="w-full" onClick={() => void handleStartScrcpy()}>
-                Start scrcpy Stream
-              </PrimaryButton>
+              {scrcpySession ? (
+                <PrimaryButton className="w-full" onClick={() => void handleStopScrcpy()}>
+                  Stop scrcpy Stream
+                </PrimaryButton>
+              ) : (
+                <PrimaryButton className="w-full" onClick={() => void handleStartScrcpy()}>
+                  Start scrcpy Stream
+                </PrimaryButton>
+              )}
             </div>
           </Panel>
         </div>
@@ -510,28 +606,61 @@ export function DeviceLabView() {
         <Panel>
           <PanelHeader
             title="Captured Screenshots"
-            subtitle="Demo placeholder frames — live screencap requires connected ADB bridge."
+            subtitle="Live device screenshots captured via ADB screencap."
             action={
-              <SecondaryButton onClick={() => void handleProbeAdb()}>
+              <SecondaryButton onClick={() => void handleCaptureScreenshot()}>
                 <Camera className="h-3.5 w-3.5" aria-hidden="true" />
                 Capture Frame (ADB)
               </SecondaryButton>
             }
           />
           <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
-            {state.deviceScreenshots.map((shot) => (
-              <div key={shot.id} className="rounded-lg border border-[#1F2330] bg-[#0D0F16] overflow-hidden">
-                <div className="aspect-[16/10] bg-[#12151F] border-b border-[#1F2330] flex flex-col items-center justify-center p-4 text-center">
-                  <ImageIcon className="h-6 w-6 text-[#636B82]" aria-hidden="true" />
-                  <p className="mt-2 text-[11px] font-mono text-[#D99B26]">DEMO PLACEHOLDER</p>
-                  <p className="mt-0.5 text-[11px] text-[#7F879E]">{shot.resolution}</p>
+            {nativeScreenshots.length > 0 ? (
+              nativeScreenshots.map((shot) => (
+                <div key={shot.id} className="rounded-lg border border-[#1F2330] bg-[#0D0F16] overflow-hidden">
+                  <div className="aspect-[9/16] bg-[#12151F] border-b border-[#1F2330] flex flex-col items-center justify-center p-4 text-center">
+                    <img
+                      src={`data:image/png;base64,${shot.pngBase64}`}
+                      alt="Device screenshot"
+                      className="max-w-full max-h-32 object-contain"
+                      loading="lazy"
+                    />
+                    <p className="mt-2 text-[11px] font-mono text-[#2EB872]">LIVE CAPTURE</p>
+                    <p className="mt-0.5 text-[11px] text-[#7F879E]">{shot.sizeBytes} bytes</p>
+                  </div>
+                  <div className="p-3.5">
+                    <p className="text-xs font-medium text-[#E8EAF2]">{shot.id}</p>
+                    <p className="mt-1 text-[11px] text-[#7F879E]">{shot.capturedAt}</p>
+                  </div>
                 </div>
-                <div className="p-3.5">
-                  <p className="text-xs font-medium text-[#E8EAF2]">{shot.label}</p>
-                  <p className="mt-1 text-[11px] text-[#7F879E]">{shot.capturedAt}</p>
+              ))
+            ) : (
+              <div className="col-span-full flex flex-col items-center justify-center py-12 text-center">
+                <ImageIcon className="h-8 w-8 text-[#636B82] mb-2" aria-hidden="true" />
+                <p className="text-xs text-[#7F879E]">No live screenshots captured yet.</p>
+                <p className="mt-1 text-[11px] text-[#A4ABBF]">Select a device and click Capture Frame (ADB).</p>
+              </div>
+            )}
+            {state.deviceScreenshots.length > 0 && (
+              <div className="col-span-full mt-6 border-t border-[#1F2330] pt-4">
+                <p className="text-[10px] text-[#7F879E] uppercase tracking-wider mb-2">Demo Placeholders</p>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {state.deviceScreenshots.map((shot) => (
+                    <div key={shot.id} className="rounded-lg border border-[#1F2330] bg-[#0D0F16] overflow-hidden">
+                      <div className="aspect-[16/10] bg-[#12151F] border-b border-[#1F2330] flex flex-col items-center justify-center p-4 text-center">
+                        <ImageIcon className="h-6 w-6 text-[#636B82]" aria-hidden="true" />
+                        <p className="mt-2 text-[11px] font-mono text-[#D99B26]">DEMO PLACEHOLDER</p>
+                        <p className="mt-0.5 text-[11px] text-[#7F879E]">{shot.resolution}</p>
+                      </div>
+                      <div className="p-3.5">
+                        <p className="text-xs font-medium text-[#E8EAF2]">{shot.label}</p>
+                        <p className="mt-1 text-[11px] text-[#7F879E]">{shot.capturedAt}</p>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
-            ))}
+            )}
           </div>
         </Panel>
       )}

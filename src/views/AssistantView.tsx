@@ -13,9 +13,10 @@ import {
 } from '../components/ui';
 
 const CLOUD_MODELS = [
-  { id: 'gemini-helium', label: 'Gemini Helium (Default)' },
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Technical)' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Fast)' },
+  {
+    id: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    label: 'Nemotron 3.5 Super VL 120B-A12B (Default)',
+  },
 ];
 
 const STARTER_PROMPTS = [
@@ -239,8 +240,9 @@ export function AssistantView() {
         <div className="flex items-start gap-3 rounded-lg border border-[#D99B26]/40 bg-[#D99B26]/5 px-4 py-3 text-xs text-[#E8EAF2] shrink-0">
           <AlertCircle className="h-4 w-4 shrink-0 text-[#D99B26] mt-0.5" aria-hidden="true" />
           <p>
-            No live Gemini key is currently detected on the server runtime. Sending a prompt will
-            return an honest configuration error instead of a simulated AI reply.
+            No live NVIDIA API key is currently detected on the server runtime. Configure
+            NVIDIA_API_KEY server-side via Settings &gt; Secrets. Sending a prompt will return an
+            honest configuration error instead of a simulated AI reply.
           </p>
         </div>
       )}

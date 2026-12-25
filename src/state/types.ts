@@ -399,9 +399,10 @@ export interface ModelCatalogEntry {
   tier: string;
   contextWindow: string;
   capabilities: string[];
+  inputModalities: string[];
+  outputModalities: string[];
   liveAvailability: 'Server-side live' | 'Not configured' | 'Planned';
-  demoRequests30d: number;
-  demoTokens30d: string;
+  configured: boolean;
 }
 
 export interface ReportLogEntry {

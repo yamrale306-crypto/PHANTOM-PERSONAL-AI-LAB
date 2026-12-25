@@ -10,13 +10,12 @@ import {
   validateAssistantRequestBody,
 } from './security.ts';
 import {
-  AnthropicCompatibleAdapter,
-  CloudAiGatewayService,
-  OpenAiCompatibleAdapter,
-  ProviderNotConfiguredError,
-  createDefaultCloudAiGateway,
-  type CloudProviderAdapter,
-} from './aiGateway.ts';
+  NvidiaChatAdapter,
+  NvidiaApiKeyMissingError,
+  NvidiaModelNotFoundError,
+  NVIDIA_PRIMARY_MODEL,
+  type NvidiaPhantomAppOptions,
+} from './nvidiaGateway.ts';
 import {
   InMemoryScopedMemoryRepository,
   MemoryIsolationError,
@@ -129,34 +128,28 @@ test('toSafeUpstreamError hides raw SDK error strings', () => {
   assert.equal(safe429.code, 'QUOTA_EXCEEDED');
 });
 
-test('cloud AI gateway validates model slots and never fabricates unconfigured provider responses', async () => {
-  const openai = new OpenAiCompatibleAdapter({});
-  const anthropic = new AnthropicCompatibleAdapter({});
-  assert.equal(openai.isConfigured(), false);
-  assert.equal(anthropic.isConfigured(), false);
+test('NVIDIA gateway rejects missing API key', async () => {
+  const adapter = new NvidiaChatAdapter({});
+  assert.equal(adapter.isConfigured(), false);
 
-  await assert.rejects(() => openai.generateText(), ProviderNotConfiguredError);
-  await assert.rejects(() => anthropic.generateText(), ProviderNotConfiguredError);
+  await assert.rejects(() => adapter.complete({
+    model: NVIDIA_PRIMARY_MODEL,
+    messages: [{ role: 'user', content: 'hello' }],
+  }), NvidiaApiKeyMissingError);
+});
 
-  const gateway = createDefaultCloudAiGateway({});
-  assert.equal(gateway.isPrimaryConfigured(), false);
+test('NVIDIA gateway rejects unknown model when key is configured', async () => {
+  // Set a dummy key so the adapter passes the key check, then verify model validation
+  const adapter = new NvidiaChatAdapter({ NVIDIA_API_KEY: 'dummy-key-for-testing-only' });
+  assert.equal(adapter.isConfigured(), true);
+
   await assert.rejects(
     () =>
-      gateway.complete({
-        model: 'gemini-helium',
-        prompt: 'hello',
-        systemInstruction: 'test',
-      }),
-    ProviderNotConfiguredError,
-  );
-  await assert.rejects(
-    () =>
-      gateway.complete({
+      adapter.complete({
         model: 'unknown-model',
-        prompt: 'hello',
-        systemInstruction: 'test',
+        messages: [{ role: 'user', content: 'hello' }],
       }),
-    /not registered/,
+    NvidiaModelNotFoundError,
   );
 });
 
@@ -285,23 +278,21 @@ test('evaluateDelegationPolicy enforces project permissions, MCP tool policies, 
 
 test('Express HTTP endpoints enforce auth, origin checks, payload size, rate limit, and memory isolation', async () => {
   const token = 'test-phantom-token-123456';
-  const stubAdapter: CloudProviderAdapter = {
-    id: 'google-gemini',
-    label: 'Stub Gemini',
-    isConfigured: () => true,
-    async generateText(input) {
-      return {
-        reply: `ok:${input.model}`,
-        model: input.model,
-        providerId: 'google-gemini',
-        latencyMs: 5,
-        timestamp: new Date().toISOString(),
-      };
-    },
-  };
+  const stubNvidia: NvidiaChatAdapter = new NvidiaChatAdapter({
+    NVIDIA_API_KEY: 'dummy-key-for-testing-only',
+  });
+  // Override complete to return a canned response (no real NVIDIA API call)
+  const originalComplete = stubNvidia.complete.bind(stubNvidia);
+  (stubNvidia as any).complete = async (input: { model: string; messages: any[] }) => ({
+    reply: `ok:${input.model}`,
+    model: input.model,
+    providerId: 'nvidia',
+    latencyMs: 5,
+    timestamp: new Date().toISOString(),
+  });
   const { app } = createPhantomApp({
     env: { PHANTOM_HOST: '127.0.0.1', PHANTOM_API_TOKEN: token },
-    aiGateway: new CloudAiGatewayService([stubAdapter]),
+    nvidiaGateway: stubNvidia,
     assistantRateLimitMax: 2,
     apiRateLimitMax: 50,
   });
@@ -319,15 +310,16 @@ test('Express HTTP endpoints enforce auth, origin checks, payload size, rate lim
     assert.equal(statusRes.headers.get('cache-control'), 'no-store');
     const statusText = await statusRes.text();
     assert.equal(statusText.includes(token), false);
-    const statusJson = JSON.parse(statusText) as { authRequired: boolean; hostBinding: string };
+    const statusJson = JSON.parse(statusText) as { authRequired: boolean; hostBinding: string; provider: string };
     assert.equal(statusJson.authRequired, true);
     assert.equal(statusJson.hostBinding, 'loopback-only');
+    assert.equal(statusJson.provider, 'NVIDIA Build API (server-side)');
 
     // Unauthenticated assistant request blocked with 401
     const unauthRes = await fetch(`${baseUrl}/api/assistant`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: 'hi', model: 'gemini-helium' }),
+      body: JSON.stringify({ message: 'hi', model: NVIDIA_PRIMARY_MODEL }),
     });
     assert.equal(unauthRes.status, 401);
 
@@ -339,7 +331,7 @@ test('Express HTTP endpoints enforce auth, origin checks, payload size, rate lim
         Authorization: `Bearer ${token}`,
         Origin: 'https://evil.example.com',
       },
-      body: JSON.stringify({ message: 'hi', model: 'gemini-helium' }),
+      body: JSON.stringify({ message: 'hi', model: NVIDIA_PRIMARY_MODEL }),
     });
     assert.equal(crossOriginRes.status, 403);
 
@@ -350,7 +342,7 @@ test('Express HTTP endpoints enforce auth, origin checks, payload size, rate lim
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ message: 'x'.repeat(110_000), model: 'gemini-helium' }),
+      body: JSON.stringify({ message: 'x'.repeat(110_000), model: NVIDIA_PRIMARY_MODEL }),
     });
     assert.equal(bigRes.status, 413);
 
@@ -394,14 +386,13 @@ test('Express HTTP endpoints enforce auth, origin checks, payload size, rate lim
     const ok1 = await fetch(`${baseUrl}/api/assistant`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ message: 'one', model: 'gemini-helium' }),
+      body: JSON.stringify({ message: 'one', model: NVIDIA_PRIMARY_MODEL }),
     });
     assert.equal(ok1.status, 200);
-    // badModelRes above already counted as request #1 against the assistant limiter, so next should be 429
     const limited = await fetch(`${baseUrl}/api/assistant`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ message: 'two', model: 'gemini-helium' }),
+      body: JSON.stringify({ message: 'two', model: NVIDIA_PRIMARY_MODEL }),
     });
     assert.equal(limited.status, 429);
   } finally {

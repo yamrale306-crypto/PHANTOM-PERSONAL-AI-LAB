@@ -30,6 +30,12 @@ uuid = { version = "1", features = ["v4"] }
 # SHA-256 checksums for backup verification
 sha2 = "0.10"
 
+# Base64 encoding for screenshot payloads
+base64 = "0.22"
+
+# Lazy static for scrcpy session registry
+lazy_static = "1.4"
+
 # Hex encoding for checksums/digests
 hex = "0.4"
 

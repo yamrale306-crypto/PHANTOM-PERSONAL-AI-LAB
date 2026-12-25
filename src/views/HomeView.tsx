@@ -153,7 +153,7 @@ export function HomeView() {
             <StatusText tone={cloudTone} label={cloudLabel} />
           </div>
           <p className="mt-1.5 text-xs text-[#7F879E]">
-            {cloudStatus?.defaultModel ?? 'Server-side Gemini'}
+            {cloudStatus?.defaultModel ?? 'NVIDIA Nemotron 3.5 Super VL'}
           </p>
         </div>
         <div className="bg-[#12141C] px-5 py-4 col-span-2 md:col-span-1">

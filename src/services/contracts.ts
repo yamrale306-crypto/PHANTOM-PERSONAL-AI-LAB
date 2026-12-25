@@ -114,7 +114,7 @@ export interface McpRegistry {
 }
 
 export interface CloudProviderSummary {
-  id: 'google-gemini' | 'openai-compatible' | 'anthropic-compatible';
+  id: 'nvidia';
   label: string;
   configured: boolean;
   liveImplemented: boolean;
@@ -125,8 +125,11 @@ export interface CloudModelAvailability {
   providerId: string;
   providerLabel: string;
   displayName: string;
+  inputModalities: string[];
+  outputModalities: string[];
+  contextWindow?: number;
   capabilities: string[];
-  adapterStatus: 'live' | 'not-configured' | 'planned';
+  availability: 'available' | 'planned' | 'deprecated';
   configured: boolean;
 }
 
@@ -151,6 +154,66 @@ export interface CloudAiStatusResponse {
   checkedAt: string;
 }
 
+export interface NvidiaModelCapability {
+  chat: boolean;
+  code: boolean;
+  reasoning: boolean;
+  json: boolean;
+  tool_calling: boolean;
+  vision: boolean;
+}
+
+export interface NvidiaModelDescriptor {
+  id: string;
+  displayName: string;
+  provider: string;
+  inputModalities: string[];
+  outputModalities: string[];
+  contextWindow?: number;
+  capabilities: NvidiaModelCapability;
+  availability: 'available' | 'planned' | 'deprecated';
+  configured: boolean;
+}
+
+export interface NvidiaCompletionInput {
+  model: string;
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  temperature?: number;
+  max_tokens?: number;
+  stream?: boolean;
+}
+
+export interface NvidiaCompletionResult {
+  reply: string;
+  model: string;
+  providerId: string;
+  latencyMs: number;
+  timestamp: string;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
+  finish_reason?: string;
+}
+
+export interface NvidiaTestConnectionResult {
+  success: boolean;
+  model?: string;
+  providerId?: string;
+  latencyMs?: number;
+  timestamp?: string;
+  usage?: unknown;
+  reply?: string;
+  error?: string;
+  code?: string;
+}
+
+export interface AgentRoleRouting {
+  role: string;
+  model: string;
+}
+
 export interface AssistantRequestPayload {
   message: string;
   model: string;
@@ -173,6 +236,9 @@ export interface AssistantResponsePayload {
 export interface CloudAiGateway {
   fetchStatus(): Promise<CloudAiStatusResponse>;
   sendAssistantMessage(payload: AssistantRequestPayload): Promise<AssistantResponsePayload>;
+  testConnection(model?: string): Promise<NvidiaTestConnectionResult>;
+  fetchModels(): Promise<{ provider: string; primaryModel: string; models: NvidiaModelDescriptor[] }>;
+  fetchAgentRouting(): Promise<{ routing: AgentRoleRouting[] }>;
 }
 
 export interface SpecialistSuggestion {

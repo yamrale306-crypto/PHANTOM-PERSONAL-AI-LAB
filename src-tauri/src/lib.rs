@@ -7,6 +7,11 @@ mod security;
 
 use crate::commands::{
     adb::get_adb_discovery,
+    adb_ext::{
+        adb_install, adb_input_text, adb_keyevent, adb_list_packages, adb_launch_app,
+        adb_logcat, adb_screenshot, adb_shell, adb_stop_app, adb_swipe, adb_tap,
+        get_device_properties,
+    },
     backup::{create_backup, list_backups, verify_backup},
     host::{
         get_application_version, get_host_capabilities, get_host_status, get_native_runtime_info,
@@ -16,6 +21,7 @@ use crate::commands::{
         create_memory_entry, delete_memory_entry, get_memory_entry, list_memory, search_memory,
         update_memory_entry,
     },
+    scrcpy::{scrcpy_list_sessions, scrcpy_start, scrcpy_stop},
 };
 use crate::database::connection::open_database;
 use crate::database::DbState;
@@ -40,8 +46,25 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             get_native_runtime_info,
             get_application_version,
             get_tool_health,
-            // ADB discovery
+            // ADB discovery (read-only)
             get_adb_discovery,
+            // Extended ADB device control (requires authorized device)
+            get_device_properties,
+            adb_shell,
+            adb_screenshot,
+            adb_install,
+            adb_list_packages,
+            adb_launch_app,
+            adb_stop_app,
+            adb_tap,
+            adb_swipe,
+            adb_input_text,
+            adb_keyevent,
+            adb_logcat,
+            // scrcpy screen mirroring
+            scrcpy_start,
+            scrcpy_stop,
+            scrcpy_list_sessions,
             // Memory commands
             create_memory_entry,
             get_memory_entry,
