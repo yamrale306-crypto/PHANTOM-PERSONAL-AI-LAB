@@ -3,14 +3,16 @@ use crate::errors::PhantomResult;
 use crate::models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::process::{Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::AppHandle;
 
 use lazy_static::lazy_static;
 
 /* ------------------------------------------------------------------ */
 /* Active scrcpy session registry — prevents duplicate sessions       */
+/* and retains the Child handle so stops can be verified.             */
 /* ------------------------------------------------------------------ */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,14 +51,23 @@ pub struct ScrcpySessionInfo {
     pub started_at: String,
 }
 
-lazy_static! {
-    static ref SCRCPY_SESSIONS: Mutex<HashMap<String, ScrcpySessionInfo>> = Mutex::new(HashMap::new());
+struct ScrcpySession {
+    session_id: String,
+    serial: String,
+    pid: u32,
+    child: Option<Child>,
+    started_at: String,
 }
 
-/**
- * scrcpy_start — launch scrcpy for a specific device serial.
- * Prevents duplicate sessions for the same device.
- */
+lazy_static! {
+    static ref SCRCPY_SESSIONS: Mutex<HashMap<String, ScrcpySession>> = Mutex::new(HashMap::new());
+}
+
+/* ------------------------------------------------------------------ */
+/* scrcpy_start — launch scrcpy for a specific device serial.           */
+/* Prevents duplicate sessions for the same serial.                     */
+/* ------------------------------------------------------------------ */
+
 #[tauri::command]
 pub async fn scrcpy_start(
     app: AppHandle,
@@ -76,7 +87,7 @@ pub async fn scrcpy_start(
                 return Err(PhantomError::error(
                     "scrcpy",
                     &format!(
-                        "mirroring session already active for device {} (session {})",
+                        "session already active for device {} (session {})",
                         info.serial, info.session_id
                     ),
                 ));
@@ -123,13 +134,11 @@ pub async fn scrcpy_start(
         .stderr(Stdio::piped())
         .stdin(Stdio::null())
         .spawn()
-        .map_err(|e| {
-            PhantomError::error("scrcpy", &format!("failed to spawn scrcpy: {}", e))
-        })?;
+        .map_err(|e| PhantomError::error("scrcpy", &format!("failed to spawn scrcpy: {}", e)))?;
 
     let pid = child.id();
 
-    // Register session
+    // Register session (retain the Child handle so stop() can verify termination)
     let started_at = chrono::Utc::now().to_rfc3339();
     {
         let mut sessions = SCRCPY_SESSIONS.lock().map_err(|e| {
@@ -137,10 +146,11 @@ pub async fn scrcpy_start(
         })?;
         sessions.insert(
             session_id.clone(),
-            ScrcpySessionInfo {
+            ScrcpySession {
                 session_id: session_id.clone(),
                 serial: req.serial.clone(),
                 pid,
+                child: Some(child),
                 started_at: started_at.clone(),
             },
         );
@@ -157,6 +167,7 @@ pub async fn scrcpy_start(
                 "session_id": session_id,
                 "serial": req.serial,
                 "pid": pid,
+                "control": req.control.unwrap_or(false),
                 "correlation_id": session_id,
             }),
         },
@@ -169,9 +180,12 @@ pub async fn scrcpy_start(
     })
 }
 
-/**
- * scrcpy_stop — terminate an active scrcpy session by session ID.
- */
+/* ------------------------------------------------------------------ */
+/* scrcpy_stop — terminate an active scrcpy session by session ID.      */
+/* Sends SIGTERM, waits briefly for the process to exit, and verifies   */
+/* termination to avoid orphan scrcpy processes.                        */
+/* ------------------------------------------------------------------ */
+
 #[tauri::command]
 pub async fn scrcpy_stop(
     app: AppHandle,
@@ -181,19 +195,38 @@ pub async fn scrcpy_stop(
         return Err(PhantomError::invalid_input("session_id"));
     }
 
-    let info = {
+    let mut info: Option<ScrcpySessionInfo> = None;
+    {
         let mut sessions = SCRCPY_SESSIONS.lock().map_err(|e| {
             PhantomError::error("scrcpy", &format!("session registry lock failed: {}", e))
         })?;
-        sessions.remove(&req.session_id)
-    };
+        if let Some(mut sess) = sessions.remove(&req.session_id) {
+            // Terminate the scrcpy process and wait for it to exit.
+            if let Some(mut child) = sess.child.take() {
+                let _ = child.kill();
+                let mut waited_ms = 0;
+                while waited_ms < 3000 {
+                    match child.try_wait() {
+                        Ok(Some(_status)) => break, // process exited
+                        Ok(None) => {
+                            std::thread::sleep(Duration::from_millis(100));
+                            waited_ms += 100;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            info = Some(ScrcpySessionInfo {
+                session_id: sess.session_id,
+                serial: sess.serial,
+                pid: sess.pid,
+                started_at: sess.started_at,
+            });
+        }
+    }
 
     match info {
         Some(info) => {
-            let _ = std::process::Command::new("kill")
-                .arg(format!("{}", info.pid))
-                .spawn();
-
             let _ = crate::events::emit_with_handle(
                 &app,
                 &RuntimeEvent {
@@ -221,15 +254,24 @@ pub async fn scrcpy_stop(
     }
 }
 
-/**
- * scrcpy_list_sessions — return all active mirroring sessions.
- */
+/* ------------------------------------------------------------------ */
+/* scrcpy_list_sessions — return all active mirroring sessions.         */
+/* ------------------------------------------------------------------ */
+
 #[tauri::command]
 pub async fn scrcpy_list_sessions() -> PhantomResult<Vec<ScrcpySessionInfo>> {
     let sessions = SCRCPY_SESSIONS.lock().map_err(|e| {
         PhantomError::error("scrcpy", &format!("session registry lock failed: {}", e))
     })?;
-    Ok(sessions.values().cloned().collect())
+    Ok(sessions
+        .values()
+        .map(|s| ScrcpySessionInfo {
+            session_id: s.session_id.clone(),
+            serial: s.serial.clone(),
+            pid: s.pid,
+            started_at: s.started_at.clone(),
+        })
+        .collect())
 }
 
 #[cfg(test)]

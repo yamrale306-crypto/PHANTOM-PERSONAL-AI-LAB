@@ -1,5 +1,5 @@
 use rusqlite::Connection;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::State;
 
 pub mod connection;
@@ -18,7 +18,7 @@ pub use schema::{apply_schema, get_schema_version, run_migrations, SCHEMA_VERSIO
  * at open time.
  */
 pub struct DbState {
-    pub conn: Mutex<Connection>,
+    pub conn: Arc<Mutex<Connection>>,
 }
 
 impl DbState {

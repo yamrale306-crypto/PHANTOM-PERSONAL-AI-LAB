@@ -4,7 +4,7 @@ use crate::events::emit_with_handle;
 use crate::models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -236,29 +236,27 @@ const MAX_UNCOMPRESSED_BYTES: u64 = 100_000_000;
 /* ------------------------------------------------------------------ */
 
 fn app_data_dir(app: &AppHandle) -> PhantomResult<PathBuf> {
-    let dir = app.path().app_data_dir().map_err(|e| {
-        PhantomError::database(&format!("could not resolve app data dir: {}", e))
-    })?;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| PhantomError::database(&format!("could not resolve app data dir: {}", e)))?;
     let apk_dir = dir.join("apk");
-    fs::create_dir_all(&apk_dir).map_err(|e| {
-        PhantomError::database(&format!("could not create apk dir: {}", e))
-    })?;
+    fs::create_dir_all(&apk_dir)
+        .map_err(|e| PhantomError::database(&format!("could not create apk dir: {}", e)))?;
     Ok(apk_dir)
 }
 
 fn artifacts_dir(app: &AppHandle) -> PhantomResult<PathBuf> {
     let dir = app_data_dir(app)?.join("artifacts");
-    fs::create_dir_all(&dir).map_err(|e| {
-        PhantomError::database(&format!("could not create artifacts dir: {}", e))
-    })?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| PhantomError::database(&format!("could not create artifacts dir: {}", e)))?;
     Ok(dir)
 }
 
 fn jobs_dir(app: &AppHandle) -> PhantomResult<PathBuf> {
     let dir = app_data_dir(app)?.join("jobs");
-    fs::create_dir_all(&dir).map_err(|e| {
-        PhantomError::database(&format!("could not create jobs dir: {}", e))
-    })?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| PhantomError::database(&format!("could not create jobs dir: {}", e)))?;
     Ok(dir)
 }
 
@@ -267,15 +265,20 @@ fn stored_apk_path(app: &AppHandle, artifact_id: &str) -> PhantomResult<PathBuf>
 }
 
 fn jadx_output_dir(app: &AppHandle, artifact_id: &str, job_id: &str) -> PhantomResult<PathBuf> {
-    let dir = app_data_dir(app)?.join("jadx").join(artifact_id).join(job_id);
-    fs::create_dir_all(&dir).map_err(|e| {
-        PhantomError::database(&format!("could not create jadx output dir: {}", e))
-    })?;
+    let dir = app_data_dir(app)?
+        .join("jadx")
+        .join(artifact_id)
+        .join(job_id);
+    fs::create_dir_all(&dir)
+        .map_err(|e| PhantomError::database(&format!("could not create jadx output dir: {}", e)))?;
     Ok(dir)
 }
 
 fn apktool_output_dir(app: &AppHandle, artifact_id: &str, job_id: &str) -> PhantomResult<PathBuf> {
-    let dir = app_data_dir(app)?.join("apktool").join(artifact_id).join(job_id);
+    let dir = app_data_dir(app)?
+        .join("apktool")
+        .join(artifact_id)
+        .join(job_id);
     fs::create_dir_all(&dir).map_err(|e| {
         PhantomError::database(&format!("could not create apktool output dir: {}", e))
     })?;
@@ -287,9 +290,8 @@ fn apktool_output_dir(app: &AppHandle, artifact_id: &str, job_id: &str) -> Phant
 /* ------------------------------------------------------------------ */
 
 fn sha256_file(path: &Path) -> PhantomResult<String> {
-    let mut file = fs::File::open(path).map_err(|e| {
-        PhantomError::database(&format!("could not open file for sha256: {}", e))
-    })?;
+    let mut file = fs::File::open(path)
+        .map_err(|e| PhantomError::database(&format!("could not open file for sha256: {}", e)))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -306,15 +308,14 @@ fn sha256_file(path: &Path) -> PhantomResult<String> {
 
 fn sha1_file(path: &Path) -> PhantomResult<String> {
     use sha1::{Digest as Sha1Digest, Sha1};
-    let mut file = fs::File::open(path).map_err(|e| {
-        PhantomError::database(&format!("could not open file for sha1: {}", e))
-    })?;
+    let mut file = fs::File::open(path)
+        .map_err(|e| PhantomError::database(&format!("could not open file for sha1: {}", e)))?;
     let mut hasher = Sha1::new();
     let mut buf = [0u8; 8192];
     loop {
-        let n = file.read(&mut buf).map_err(|e| {
-            PhantomError::database(&format!("could not read file for sha1: {}", e))
-        })?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| PhantomError::database(&format!("could not read file for sha1: {}", e)))?;
         if n == 0 {
             break;
         }
@@ -333,20 +334,19 @@ fn sha1_file(path: &Path) -> PhantomResult<String> {
  * application identity record.
  */
 #[tauri::command]
-pub async fn apk_import(
-    app: AppHandle,
-    req: ApkImportRequest,
-) -> PhantomResult<ApkImportResponse> {
+pub async fn apk_import(app: AppHandle, req: ApkImportRequest) -> PhantomResult<ApkImportResponse> {
     let source = Path::new(&req.source_path);
     if !source.exists() {
         return Err(PhantomError::not_found("source file"));
     }
 
-    let metadata = fs::metadata(source).map_err(|e| {
-        PhantomError::database(&format!("could not read source metadata: {}", e))
-    })?;
+    let metadata = fs::metadata(source)
+        .map_err(|e| PhantomError::database(&format!("could not read source metadata: {}", e)))?;
     if metadata.len() > 500_000_000 {
-        return Err(PhantomError::error("apk", "source file exceeds 500MB limit."));
+        return Err(PhantomError::error(
+            "apk",
+            "source file exceeds 500MB limit.",
+        ));
     }
 
     let sha256 = sha256_file(source)?;
@@ -426,32 +426,40 @@ pub async fn apk_validate(
         return Err(PhantomError::not_found("apk artifact"));
     }
 
-    let file = fs::File::open(&apk_path).map_err(|e| {
-        PhantomError::database(&format!("could not open APK: {}", e))
-    })?;
-    let mut zip = ZipArchive::new(file).map_err(|e| {
-        PhantomError::error("apk", &format!("invalid ZIP archive: {}", e))
-    })?;
+    let file = fs::File::open(&apk_path)
+        .map_err(|e| PhantomError::database(&format!("could not open APK: {}", e)))?;
+    let mut zip = ZipArchive::new(file)
+        .map_err(|e| PhantomError::error("apk", &format!("invalid ZIP archive: {}", e)))?;
 
     let mut zip_entries = 0;
     let mut has_manifest = false;
     let mut dex_count: u32 = 0;
     let mut suspicious: Vec<String> = Vec::new();
     let mut total_uncompressed: u64 = 0;
+    let mut seen_names: HashSet<String> = HashSet::new();
 
     for i in 0..zip.len() {
         if zip_entries >= MAX_ZIP_ENTRIES {
-            return Err(PhantomError::error("apk", "ZIP entry count exceeds safety limit."));
+            return Err(PhantomError::error(
+                "apk",
+                "ZIP entry count exceeds safety limit.",
+            ));
         }
-        let entry = zip.by_index(i).map_err(|e| {
-            PhantomError::error("apk", &format!("could not read ZIP entry: {}", e))
-        })?;
+        let entry = zip
+            .by_index(i)
+            .map_err(|e| PhantomError::error("apk", &format!("could not read ZIP entry: {}", e)))?;
 
         let name = entry.name().to_string();
+        if !seen_names.insert(name.clone()) {
+            suspicious.push(format!("duplicate entry: {}", name));
+        }
         zip_entries += 1;
         total_uncompressed += entry.size() as u64;
         if total_uncompressed > MAX_UNCOMPRESSED_BYTES {
-            return Err(PhantomError::error("apk", "ZIP decompression bomb detected."));
+            return Err(PhantomError::error(
+                "apk",
+                "ZIP decompression bomb detected.",
+            ));
         }
 
         // Detect path traversal
@@ -506,7 +514,13 @@ pub async fn apk_extract_metadata(
     })?;
 
     let status = Command::new("apktool")
-        .args(["d", "-f", "-o", output_dir.to_str().unwrap(), apk_path.to_str().unwrap()])
+        .args([
+            "d",
+            "-f",
+            "-o",
+            output_dir.to_str().unwrap(),
+            apk_path.to_str().unwrap(),
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .status()
@@ -525,8 +539,8 @@ pub async fn apk_extract_metadata(
 
     let package_name = extract_attr(&manifest_content, "package");
     let version_name = extract_attr(&manifest_content, "android:versionName");
-    let version_code = extract_attr(&manifest_content, "android:versionCode")
-        .and_then(|v| v.parse::<i32>().ok());
+    let version_code =
+        extract_attr(&manifest_content, "android:versionCode").and_then(|v| v.parse::<i32>().ok());
     let min_sdk = extract_sdk_attr(&manifest_content, "minSdkVersion");
     let target_sdk = extract_sdk_attr(&manifest_content, "targetSdkVersion");
     let application_label = extract_attr(&manifest_content, "android:label");
@@ -580,9 +594,9 @@ pub async fn apk_jadx_decompile(
 
     // Prevent concurrent JADX jobs
     {
-        let jobs = ACTIVE_JADX_JOBS.lock().map_err(|e| {
-            PhantomError::error("jadx", &format!("job lock failed: {}", e))
-        })?;
+        let jobs = ACTIVE_JADX_JOBS
+            .lock()
+            .map_err(|e| PhantomError::error("jadx", &format!("job lock failed: {}", e)))?;
         if !jobs.is_empty() {
             return Err(PhantomError::error(
                 "jadx",
@@ -595,9 +609,9 @@ pub async fn apk_jadx_decompile(
     let output_dir = jadx_output_dir(&app, &req.artifact_id, &job_id)?;
 
     {
-        let mut jobs = ACTIVE_JADX_JOBS.lock().map_err(|e| {
-            PhantomError::error("jadx", &format!("job lock failed: {}", e))
-        })?;
+        let mut jobs = ACTIVE_JADX_JOBS
+            .lock()
+            .map_err(|e| PhantomError::error("jadx", &format!("job lock failed: {}", e)))?;
         jobs.insert(req.artifact_id.clone(), job_id.clone());
     }
 
@@ -623,9 +637,12 @@ pub async fn apk_jadx_decompile(
 
         // Clean up active job tracking
         {
-            let mut jobs = ACTIVE_JADX_JOBS.lock().map_err(|e| {
-                eprintln!("jadx cleanup lock error: {}", e);
-            }).ok();
+            let mut jobs = ACTIVE_JADX_JOBS
+                .lock()
+                .map_err(|e| {
+                    eprintln!("jadx cleanup lock error: {}", e);
+                })
+                .ok();
             if let Some(ref mut j) = jobs {
                 j.remove(&artifact_id_clone);
             }
@@ -723,14 +740,12 @@ pub async fn apk_jadx_read(
         return Err(PhantomError::error("jadx", "path traversal detected"));
     }
 
-    let metadata = fs::metadata(&file_path).map_err(|e| {
-        PhantomError::database(&format!("could not read file metadata: {}", e))
-    })?;
+    let metadata = fs::metadata(&file_path)
+        .map_err(|e| PhantomError::database(&format!("could not read file metadata: {}", e)))?;
     let size_bytes = metadata.len();
 
-    let mut file = fs::File::open(&file_path).map_err(|e| {
-        PhantomError::database(&format!("could not open source file: {}", e))
-    })?;
+    let mut file = fs::File::open(&file_path)
+        .map_err(|e| PhantomError::database(&format!("could not open source file: {}", e)))?;
 
     let mut content = String::new();
     let mut truncated = false;
@@ -742,9 +757,9 @@ pub async fn apk_jadx_read(
             truncated = true;
             break;
         }
-        let n = file.read(&mut buf).map_err(|e| {
-            PhantomError::database(&format!("could not read source file: {}", e))
-        })?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| PhantomError::database(&format!("could not read source file: {}", e)))?;
         if n == 0 {
             break;
         }
@@ -782,9 +797,9 @@ pub async fn apk_apktool_decode(
 
     // Prevent concurrent apktool jobs
     {
-        let jobs = ACTIVE_APKTOOL_JOBS.lock().map_err(|e| {
-            PhantomError::error("apktool", &format!("job lock failed: {}", e))
-        })?;
+        let jobs = ACTIVE_APKTOOL_JOBS
+            .lock()
+            .map_err(|e| PhantomError::error("apktool", &format!("job lock failed: {}", e)))?;
         if !jobs.is_empty() {
             return Err(PhantomError::error(
                 "apktool",
@@ -797,9 +812,9 @@ pub async fn apk_apktool_decode(
     let output_dir = apktool_output_dir(&app, &req.artifact_id, &job_id)?;
 
     {
-        let mut jobs = ACTIVE_APKTOOL_JOBS.lock().map_err(|e| {
-            PhantomError::error("apktool", &format!("job lock failed: {}", e))
-        })?;
+        let mut jobs = ACTIVE_APKTOOL_JOBS
+            .lock()
+            .map_err(|e| PhantomError::error("apktool", &format!("job lock failed: {}", e)))?;
         jobs.insert(req.artifact_id.clone(), job_id.clone());
     }
 
@@ -826,9 +841,12 @@ pub async fn apk_apktool_decode(
 
         // Clean up active job tracking
         {
-            let mut jobs = ACTIVE_APKTOOL_JOBS.lock().map_err(|e| {
-                eprintln!("apktool cleanup lock error: {}", e);
-            }).ok();
+            let mut jobs = ACTIVE_APKTOOL_JOBS
+                .lock()
+                .map_err(|e| {
+                    eprintln!("apktool cleanup lock error: {}", e);
+                })
+                .ok();
             if let Some(ref mut j) = jobs {
                 j.remove(&artifact_id_clone);
             }
@@ -932,10 +950,16 @@ pub async fn apk_compare(
     let added: Vec<String> = target_perms.difference(&base_perms).cloned().collect();
     let removed: Vec<String> = base_perms.difference(&target_perms).cloned().collect();
 
-    let base_acts: std::collections::HashSet<String> =
-        base_meta.activities.iter().map(|c| c.name.clone()).collect();
-    let target_acts: std::collections::HashSet<String> =
-        target_meta.activities.iter().map(|c| c.name.clone()).collect();
+    let base_acts: std::collections::HashSet<String> = base_meta
+        .activities
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let target_acts: std::collections::HashSet<String> = target_meta
+        .activities
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
 
     let added_acts: Vec<String> = target_acts.difference(&base_acts).cloned().collect();
     let removed_acts: Vec<String> = base_acts.difference(&target_acts).cloned().collect();
@@ -1017,12 +1041,10 @@ pub async fn apk_list_jobs(
 fn record_apk_job(app: &AppHandle, job: &ApkJobRecord) -> PhantomResult<()> {
     let dir = jobs_dir(app)?;
     let path = dir.join(format!("{}.json", job.job_id));
-    let content = serde_json::to_string_pretty(job).map_err(|e| {
-        PhantomError::database(&format!("could not serialize job: {}", e))
-    })?;
-    fs::write(&path, content).map_err(|e| {
-        PhantomError::database(&format!("could not write job record: {}", e))
-    })?;
+    let content = serde_json::to_string_pretty(job)
+        .map_err(|e| PhantomError::database(&format!("could not serialize job: {}", e)))?;
+    fs::write(&path, content)
+        .map_err(|e| PhantomError::database(&format!("could not write job record: {}", e)))?;
     Ok(())
 }
 
@@ -1066,8 +1088,7 @@ fn extract_components(xml: &str, tag: &str) -> Vec<ComponentEntry> {
         let segment = &xml[abs_pos..abs_pos + segment_end];
 
         let name = extract_attr(segment, "android:name").unwrap_or_default();
-        let exported = extract_attr(segment, "android:exported")
-            .map(|v| v == "true");
+        let exported = extract_attr(segment, "android:exported").map(|v| v == "true");
         let permission = extract_attr(segment, "android:permission");
 
         comps.push(ComponentEntry {
@@ -1111,12 +1132,14 @@ fn apktool_metadata_internal(apk_path: &Path) -> PhantomResult<ApkMetadataIntern
     let sha256 = sha256_file(apk_path)?;
     let mut f = fs::File::open(apk_path).map_err(|e| PhantomError::database(&format!("{}", e)))?;
     let mut buf = Vec::new();
-    f.read_to_end(&mut buf).map_err(|e| PhantomError::database(&format!("{}", e)))?;
+    f.read_to_end(&mut buf)
+        .map_err(|e| PhantomError::database(&format!("{}", e)))?;
     let sha1 = format!("{:x}", Sha1::digest(&buf));
 
     // Quick ZIP scan for DEX count
     let file = fs::File::open(apk_path).map_err(|e| PhantomError::database(&format!("{}", e)))?;
-    let mut zip = ZipArchive::new(file).map_err(|e| PhantomError::error("apk", &format!("{}", e)))?;
+    let mut zip =
+        ZipArchive::new(file).map_err(|e| PhantomError::error("apk", &format!("{}", e)))?;
     let mut dex_count: u32 = 0;
     for i in 0..zip.len() {
         if let Ok(entry) = zip.by_index(i) {
@@ -1130,7 +1153,13 @@ fn apktool_metadata_internal(apk_path: &Path) -> PhantomResult<ApkMetadataIntern
     let output_dir = std::env::temp_dir().join(format!("phantom-meta-{}", uuid::Uuid::new_v4()));
     let _ = fs::create_dir_all(&output_dir);
     let status = Command::new("apktool")
-        .args(["d", "-f", "-o", output_dir.to_str().unwrap(), apk_path.to_str().unwrap()])
+        .args([
+            "d",
+            "-f",
+            "-o",
+            output_dir.to_str().unwrap(),
+            apk_path.to_str().unwrap(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -1155,7 +1184,8 @@ fn apktool_metadata_internal(apk_path: &Path) -> PhantomResult<ApkMetadataIntern
         if let Ok(manifest) = fs::read_to_string(output_dir.join("AndroidManifest.xml")) {
             package_name = extract_attr(&manifest, "package");
             version_name = extract_attr(&manifest, "android:versionName");
-            version_code = extract_attr(&manifest, "android:versionCode").and_then(|v| v.parse().ok());
+            version_code =
+                extract_attr(&manifest, "android:versionCode").and_then(|v| v.parse().ok());
             min_sdk = extract_sdk_attr(&manifest, "minSdkVersion");
             target_sdk = extract_sdk_attr(&manifest, "targetSdkVersion");
             application_label = extract_attr(&manifest, "android:label");
@@ -1231,7 +1261,9 @@ fn collect_source_files(
     for entry in fs::read_dir(dir).map_err(|e| PhantomError::database(&format!("{}", e)))? {
         let entry = entry.map_err(|e| PhantomError::database(&format!("{}", e)))?;
         let path = entry.path();
-        let metadata = entry.metadata().map_err(|e| PhantomError::database(&format!("{}", e)))?;
+        let metadata = entry
+            .metadata()
+            .map_err(|e| PhantomError::database(&format!("{}", e)))?;
 
         if metadata.is_dir() {
             collect_source_files(&path, files, depth + 1)?;
@@ -1275,7 +1307,9 @@ fn collect_decoded_files(
     for entry in fs::read_dir(dir).map_err(|e| PhantomError::database(&format!("{}", e)))? {
         let entry = entry.map_err(|e| PhantomError::database(&format!("{}", e)))?;
         let path = entry.path();
-        let metadata = entry.metadata().map_err(|e| PhantomError::database(&format!("{}", e)))?;
+        let metadata = entry
+            .metadata()
+            .map_err(|e| PhantomError::database(&format!("{}", e)))?;
 
         if metadata.is_dir() {
             collect_decoded_files(&path, files, depth + 1)?;

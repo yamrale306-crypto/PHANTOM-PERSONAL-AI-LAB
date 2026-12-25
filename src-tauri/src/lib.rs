@@ -8,16 +8,18 @@ mod security;
 use crate::commands::{
     adb::get_adb_discovery,
     adb_ext::{
-        adb_install, adb_input_text, adb_keyevent, adb_list_packages, adb_launch_app,
-        adb_logcat, adb_screenshot, adb_shell, adb_stop_app, adb_swipe, adb_tap,
-        frida_readiness, get_device_properties,
+        adb_input_text, adb_install, adb_keyevent, adb_launch_app, adb_list_packages, adb_logcat,
+        adb_screenshot, adb_shell, adb_stop_app, adb_swipe, adb_tap, frida_readiness,
+        get_device_properties,
     },
     apk::{
-        apk_compare, apk_extract_metadata, apk_import, apk_jadx_decompile, apk_jadx_list,
-        apk_jadx_read, apk_list_jobs, apk_validate, apk_apktool_decode, apk_apktool_list,
+        apk_apktool_decode, apk_apktool_list, apk_compare, apk_extract_metadata, apk_import,
+        apk_jadx_decompile, apk_jadx_list, apk_jadx_read, apk_list_jobs, apk_validate,
     },
     automation::{
-        automation_cancel, automation_execute, automation_get_execution, automation_list_executions,
+        automation_cancel, automation_decide_approval, automation_execute,
+        automation_get_execution, automation_list_approvals, automation_list_executions,
+        automation_request_approval,
     },
     backup::{create_backup, list_backups, verify_backup},
     host::{
@@ -32,7 +34,7 @@ use crate::commands::{
 };
 use crate::database::connection::open_database;
 use crate::database::DbState;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 use tauri::Manager;
 
@@ -78,6 +80,9 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
             automation_cancel,
             automation_list_executions,
             automation_get_execution,
+            automation_request_approval,
+            automation_decide_approval,
+            automation_list_approvals,
             apk_import,
             apk_validate,
             apk_extract_metadata,
@@ -110,7 +115,7 @@ pub fn build() -> tauri::Builder<tauri::Wry> {
                 ))
             })?;
             app.manage(DbState {
-                conn: Mutex::new(conn),
+                conn: Arc::new(Mutex::new(conn)),
             });
 
             // Emit runtime-ready event with app version

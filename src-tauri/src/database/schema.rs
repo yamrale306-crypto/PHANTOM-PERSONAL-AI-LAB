@@ -5,7 +5,7 @@ use rusqlite::Connection;
 /**
  * Current schema version. Increment on every breaking schema change.
  */
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /**
  * All DDL statements for the initial schema, in dependency order.
@@ -141,6 +141,31 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         tool_error TEXT,
         FOREIGN KEY (execution_id) REFERENCES automation_executions(execution_id)
     );"#,
+    // Automation approvals — persistent operator consent for gated/control steps.
+    // Shared with the Express tool-approval boundary so a decision made through
+    // either surface is honoured at the native execution boundary.
+    r#"CREATE TABLE IF NOT EXISTS automation_approvals (
+        approval_id TEXT PRIMARY KEY,
+        execution_id TEXT,
+        workflow_id TEXT,
+        node_id TEXT,
+        tool_name TEXT,
+        decision TEXT NOT NULL DEFAULT 'pending',
+        requested_at TEXT NOT NULL,
+        decided_at TEXT,
+        decided_by TEXT,
+        reason TEXT
+    );"#,
+    // Persisted workflow definitions so the native host can load and execute a
+    // workflow by id without relying solely on frontend in-memory state.
+    r#"CREATE TABLE IF NOT EXISTS workflow_definitions (
+        workflow_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        definition_json TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );"#,
 ];
 
 /**
@@ -161,6 +186,9 @@ const INDEX_STATEMENTS: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS idx_automation_executions_project ON automation_executions(project_id);"#,
     r#"CREATE INDEX IF NOT EXISTS idx_automation_executions_status ON automation_executions(status);"#,
     r#"CREATE INDEX IF NOT EXISTS idx_automation_execution_steps_execution ON automation_execution_steps(execution_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_automation_approvals_execution ON automation_approvals(execution_id);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_automation_approvals_decision ON automation_approvals(decision);"#,
+    r#"CREATE INDEX IF NOT EXISTS idx_workflow_definitions_project ON workflow_definitions(project_id);"#,
 ];
 
 /**

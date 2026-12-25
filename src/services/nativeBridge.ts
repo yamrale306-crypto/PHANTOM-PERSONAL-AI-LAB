@@ -44,6 +44,10 @@ import type {
   AutomationGetExecutionResponse,
   AutomationListExecutionsRequest,
   AutomationListExecutionsResponse,
+  AutomationApprovalRequest,
+  AutomationApprovalDecision,
+  AutomationListApprovalsRequest,
+  AutomationListApprovalsResponse,
   FridaReadinessRequest,
   FridaReadinessResponse,
   OperationScopeContext,
@@ -746,6 +750,42 @@ export async function automationExecute(
 ): Promise<AutomationExecuteResponse> {
   return invoke<AutomationExecuteResponse>(
     'automation_execute',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * automation_request_approval — create a pending approval for a gated step.
+ */
+export async function automationRequestApproval(
+  req: AutomationApprovalRequest,
+): Promise<AutomationApprovalDecision> {
+  return invoke<AutomationApprovalDecision>(
+    'automation_request_approval',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * automation_decide_approval — approve or reject a pending approval.
+ */
+export async function automationDecideApproval(
+  req: AutomationApprovalDecision,
+): Promise<AutomationApprovalDecision> {
+  return invoke<AutomationApprovalDecision>(
+    'automation_decide_approval',
+    req as unknown as Record<string, unknown>,
+  );
+}
+
+/**
+ * automation_list_approvals — list approval records with optional filtering.
+ */
+export async function automationListApprovals(
+  req?: AutomationListApprovalsRequest,
+): Promise<AutomationListApprovalsResponse> {
+  return invoke<AutomationListApprovalsResponse>(
+    'automation_list_approvals',
     req as unknown as Record<string, unknown>,
   );
 }

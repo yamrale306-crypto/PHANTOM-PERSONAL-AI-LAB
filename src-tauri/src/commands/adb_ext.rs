@@ -13,7 +13,13 @@ use tauri::AppHandle;
 /* ------------------------------------------------------------------ */
 
 const ADB_SHELL_ALLOWLIST: &[&str] = &[
-    "getprop", "screencap", "pm", "am", "input", "dumpsys", "logcat",
+    "getprop",
+    "screencap",
+    "pm",
+    "am",
+    "input",
+    "dumpsys",
+    "logcat",
 ];
 
 const ADB_OUTPUT_LIMIT: usize = 256 * 1024;
@@ -196,7 +202,7 @@ pub struct AdbLogcatResponse {
 /* run_adb — fixed binary, argument arrays, timeout, output cap       */
 /* ------------------------------------------------------------------ */
 
-fn run_adb(serial: &str, args: &[&str]) -> PhantomResult<String> {
+pub(crate) fn run_adb(serial: &str, args: &[&str]) -> PhantomResult<String> {
     let mut cmd = Command::new("adb");
     cmd.arg("-s").arg(serial);
     for arg in args {
@@ -282,7 +288,7 @@ pub async fn get_device_properties(
         if key_trimmed.contains([';', '|', '&', '`', '$', '(', ')', '{', '}', '\n', '\r']) {
             return Err(PhantomError::invalid_input("key"));
         }
-        let output = run_adb(&req.serial, &["getprop", key_trimmed])?;
+        let output = run_adb(&req.serial, &["shell", "getprop", key_trimmed])?;
         let value = parse_getprop_output(&output);
         properties.push(PropertyEntry {
             key: key_trimmed.to_string(),
@@ -469,7 +475,9 @@ fn extract_package_from_install_output(output: &str) -> Option<String> {
  * adb_list_packages — list installed packages via `pm list packages`.
  */
 #[tauri::command]
-pub async fn adb_list_packages(req: AdbPackageListRequest) -> PhantomResult<AdbPackageListResponse> {
+pub async fn adb_list_packages(
+    req: AdbPackageListRequest,
+) -> PhantomResult<AdbPackageListResponse> {
     if req.serial.is_empty() {
         return Err(PhantomError::invalid_input("serial"));
     }
@@ -480,7 +488,9 @@ pub async fn adb_list_packages(req: AdbPackageListRequest) -> PhantomResult<AdbP
         .lines()
         .filter_map(|line| {
             let trimmed = line.trim();
-            trimmed.strip_prefix("package:").map(|p| p.trim().to_string())
+            trimmed
+                .strip_prefix("package:")
+                .map(|p| p.trim().to_string())
         })
         .collect();
 
@@ -531,8 +541,10 @@ pub async fn adb_stop_app(req: AdbStopRequest) -> PhantomResult<AdbStopResponse>
         return Err(PhantomError::invalid_input("package"));
     }
 
-    let output =
-        run_adb(&req.serial, &["shell", "am", "force-stop", req.package.as_str()])?;
+    let output = run_adb(
+        &req.serial,
+        &["shell", "am", "force-stop", req.package.as_str()],
+    )?;
 
     let success = output.is_empty() || output.to_lowercase().contains("success");
 

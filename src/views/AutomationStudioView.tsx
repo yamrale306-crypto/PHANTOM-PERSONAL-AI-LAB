@@ -246,6 +246,7 @@ export function AutomationStudioView() {
           device_serial: undefined,
           project_id: state.projects[0]?.id ?? 'default',
           variables: workflow.variables,
+          definition: workflow,
         });
         setNativeExecutionId(result.execution_id);
         setRunState('running');

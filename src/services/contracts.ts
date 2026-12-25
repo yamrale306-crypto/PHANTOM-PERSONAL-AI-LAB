@@ -6,6 +6,8 @@
  * via Rust `invoke()` commands without modifying React view components.
  */
 
+import type { WorkflowDefinition } from '../state/types';
+
 export type BridgeConnectionState = 'connected' | 'disconnected' | 'not-configured' | 'error';
 
 export type ExecutionMode = 'demo-simulated' | 'cloud-assisted' | 'native-autonomous';
@@ -610,6 +612,8 @@ export interface AutomationExecuteRequest {
   device_serial?: string;
   project_id: string;
   variables?: Record<string, string>;
+  // Inline workflow definition executed by the native Tauri host.
+  definition?: WorkflowDefinition | null;
 }
 
 export interface AutomationExecuteResponse {
@@ -678,6 +682,43 @@ export interface AutomationStepDetail {
   tool_name: string | null;
   tool_output: string | null;
   tool_error: string | null;
+}
+
+export interface AutomationApprovalRequest {
+  execution_id?: string;
+  workflow_id?: string;
+  node_id?: string;
+  tool_name?: string;
+  reason: string;
+}
+
+export interface AutomationApprovalDecision {
+  approval_id: string;
+  decision: string; // "approved" | "rejected" | "pending"
+  decided_by: string;
+}
+
+export interface AutomationListApprovalsRequest {
+  execution_id?: string;
+  workflow_id?: string;
+  decision?: string;
+}
+
+export interface AutomationListApprovalsResponse {
+  approvals: AutomationApprovalRecord[];
+}
+
+export interface AutomationApprovalRecord {
+  approval_id: string;
+  execution_id: string | null;
+  workflow_id: string | null;
+  node_id: string | null;
+  tool_name: string | null;
+  decision: string;
+  requested_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  reason: string;
 }
 
 export interface AutomationGateway {
